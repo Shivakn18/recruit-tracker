@@ -1,0 +1,473 @@
+// The player list: tabs, sides, search, filters and the rows.
+import { $, el, setText } from "./dom.js";
+import { TABS, SIDES, STATUSES, LABELS, tabOf, sideOf, foldName, instagramUrl, showValue, plain, inSentence } from "./players.js";
+import { players, nameOf, drafts, setDraft, dropDraft, keepMine, saveDrafts } from "./store.js";
+
+const VIEW_KEY = "rt.view"; // only the tab and side, never player data
+const AUTOSAVE_MS = 3000;
+const CHUNK = 250;
+
+const view = { tab: "2027", side: "International", limit: CHUNK };
+const rows = new Map(); // id -> Row, for every row drawn so far
+const stay = new Set(); // rows just edited here; they stay in view until the user changes the view
+let canEdit = false;
+let actions = {};
+
+export function setUp(callbacks) {
+  actions = callbacks;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(VIEW_KEY));
+    if (TABS.includes(saved?.tab)) view.tab = saved.tab;
+    if (SIDES.includes(saved?.side)) view.side = saved.side;
+  } catch { /* first visit */ }
+
+  for (const tab of TABS) $("#tabs").append(switchButton(tab, () => choose({ tab })));
+  for (const side of SIDES) $("#sides").append(switchButton(side, () => choose({ side })));
+  $("#filter-status").append(el("option", { value: "" }, "Any"), ...STATUSES.map((s) => el("option", { value: s }, s)));
+
+  for (const id of ["search", "search-all", "filter-status", "filter-min", "filter-max", "sort"]) {
+    $(`#${id}`).addEventListener("input", redraw);
+  }
+  $("#filters-clear").addEventListener("click", clearFilters);
+  $("#more").addEventListener("click", () => {
+    const next = view.limit;
+    view.limit += CHUNK;
+    draw();
+    $("#list").children[next]?.querySelector("a, button, select")?.focus();
+  });
+  if (matchMedia("(min-width: 900px)").matches) $("#filters").open = true;
+}
+
+function switchButton(name, onclick) {
+  return el("button", { type: "button", "data-name": name, onclick }, name, " ", el("span", { class: "n" }));
+}
+
+/** Goes to a tab or side. Turns "All tabs" off, as the user asked for one place. */
+function choose(change) {
+  Object.assign(view, change);
+  $("#search-all").checked = false;
+  sessionStorage.setItem(VIEW_KEY, JSON.stringify({ tab: view.tab, side: view.side }));
+  redraw();
+}
+
+function emptyFilters() {
+  for (const id of ["search", "filter-status", "filter-min", "filter-max"]) $(`#${id}`).value = "";
+  $("#search-all").checked = false;
+}
+
+function clearFilters() {
+  emptyFilters();
+  $("#sort").value = "utr-desc";
+  redraw();
+}
+
+/** After the user changed what they want to see. */
+function redraw() {
+  stay.clear();
+  view.limit = CHUNK;
+  draw();
+}
+
+/** After the edit window: the player may now belong somewhere else. */
+export function drawAfterEdit(id) {
+  stay.delete(id);
+  draw();
+}
+
+export function setCanEdit(value) {
+  if (canEdit === value) return;
+  canEdit = value;
+  rows.clear();
+  $("#list").replaceChildren();
+}
+
+export function reset() {
+  rows.clear();
+  stay.clear();
+  for (const id of ["#list", "#unsaved", "#empty", "#count"]) {
+    $(id).replaceChildren();
+    delete $(id).dataset.key;
+  }
+  emptyFilters();
+}
+
+/** Shows one player wherever they are. */
+function goTo(id) {
+  const player = players.get(id);
+  if (!player) return;
+  emptyFilters();
+  choose({ tab: tabOf(player), side: sideOf(player) });
+  while (!rows.get(id)?.node.isConnected && view.limit < players.size) { view.limit += CHUNK; draw(); }
+  const row = rows.get(id);
+  row?.node.scrollIntoView({ block: "center" });
+  (row?.notes ?? row?.node.querySelector("a, button"))?.focus({ preventScroll: true });
+}
+
+// ---------- What to show ----------
+
+function filters() {
+  const number = (id) => ($(id).value === "" ? null : Number($(id).value));
+  return {
+    text: foldName($("#search").value),
+    all: $("#search-all").checked,
+    status: $("#filter-status").value,
+    min: number("#filter-min"),
+    max: number("#filter-max"),
+  };
+}
+
+function matches(player, f) {
+  if (f.text) {
+    const name = player.name_key ?? foldName(player.name);
+    if (!f.text.split(" ").every((word) => name.includes(word))) return false;
+  }
+  if (f.status && player.status !== f.status) return false;
+  if (f.min !== null && !(player.utr !== null && player.utr >= f.min)) return false;
+  if (f.max !== null && !(player.utr !== null && player.utr <= f.max)) return false;
+  return true;
+}
+
+const byName = new Intl.Collator("en", { sensitivity: "base" }).compare;
+const SORTS = {
+  name: (a, b) => byName(a.name, b.name),
+  "utr-desc": (a, b) => (b.utr ?? -1) - (a.utr ?? -1) || byName(a.name, b.name),
+  "utr-asc": (a, b) => (a.utr ?? 99) - (b.utr ?? 99) || byName(a.name, b.name),
+};
+
+const playersText = (n) => (n === 1 ? "1 player" : `${n} players`);
+
+/**
+ * Draws counts and rows.
+ * changedIds: given for live updates and saves. Then a row in use stays where it is,
+ * and what the user is looking at does not move on screen.
+ */
+export function draw(changedIds = null) {
+  const f = filters();
+  const counts = {};
+  const chosen = [];
+  let elsewhere = 0;
+  let here = 0;
+
+  for (const player of players.values()) {
+    const tab = tabOf(player);
+    const side = sideOf(player);
+    const inView = f.all || (tab === view.tab && side === view.side);
+    if (!player.gone) {
+      counts[tab] = (counts[tab] ?? 0) + 1;
+      if (tab === view.tab) counts[side] = (counts[side] ?? 0) + 1;
+      if (inView) here++;
+    }
+    const row = rows.get(player.id);
+    const held = row?.node.isConnected && (stay.has(player.id) || (changedIds && row.busy()));
+    const fits = player.gone || matches(player, f); // a deleted player is only here for its unsaved text
+    if (held || (inView && fits)) chosen.push(player);
+    else if (!inView && f.text && fits) elsewhere++;
+  }
+  for (const id of rows.keys()) if (!players.has(id)) rows.delete(id);
+
+  for (const button of document.querySelectorAll("#tabs button, #sides button")) {
+    const { name } = button.dataset;
+    setText($(".n", button), String(counts[name] ?? 0));
+    button.setAttribute("aria-pressed", String(!f.all && (name === view.tab || name === view.side)));
+  }
+
+  chosen.sort(SORTS[$("#sort").value]);
+  const shown = chosen.slice(0, view.limit);
+  const place = f.all ? "all tabs" : `${view.tab}, ${view.side}`;
+  const filtering = Boolean(f.status) || f.min !== null || f.max !== null;
+
+  const change = () => {
+    const nodes = shown.map((player) => {
+      let row = rows.get(player.id);
+      if (!row) rows.set(player.id, row = new Row(player.id));
+      else if (!changedIds || changedIds.includes(player.id) || !row.node.isConnected) row.update();
+      return row.node;
+    });
+    arrange($("#list"), nodes);
+    setText($("#count"), chosen.length === here
+      ? `${playersText(here)} in ${place}` : `${chosen.length} of ${playersText(here)} in ${place}`);
+    setText($("#filters-on"), filtering ? " (on)" : "");
+    $("#more").hidden = chosen.length <= view.limit;
+    setText($("#more"), `Show more (${chosen.length - shown.length} left)`);
+    drawEmpty(chosen.length, elsewhere, filtering);
+    drawUnsaved();
+  };
+  if (changedIds) keepPlace(change);
+  else change();
+}
+
+/** Only unsaved text changed: redraw just those rows. */
+export function drawTyping(ids) {
+  keepPlace(() => {
+    for (const id of ids) rows.get(id)?.update();
+    drawUnsaved();
+  });
+}
+
+function drawEmpty(found, elsewhere, filtering) {
+  const box = $("#empty");
+  const searching = $("#search").value !== "";
+  const show = !found || elsewhere > 0;
+  const key = show ? [found > 0, elsewhere, filtering, searching].join() : "none";
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.hidden = !show;
+  box.replaceChildren();
+  if (!show) return;
+  if (!found) box.append(el("p", {}, searching || filtering ? "No player here matches." : "No players here yet."));
+  if (elsewhere) {
+    box.append(el("button", {
+      type: "button", onclick: () => { $("#search-all").checked = true; redraw(); },
+    }, `Show ${elsewhere} found in other lists`));
+  }
+  if (!found && (filtering || searching)) box.append(el("button", { type: "button", onclick: clearFilters }, "Clear search and filters"));
+}
+
+/** Puts the rows in order without ever moving the one that has the focus. */
+function arrange(list, nodes) {
+  const wanted = new Set(nodes);
+  const focused = [...list.children].find((node) => node.contains(document.activeElement));
+  for (const node of [...list.children]) if (!wanted.has(node)) node.remove();
+  const pivot = nodes.indexOf(focused);
+  if (pivot < 0) {
+    place(list, nodes, list.firstChild);
+  } else {
+    place(list, nodes.slice(0, pivot), list.firstChild, focused);
+    // Leftovers before the focused row belong after it.
+    place(list, nodes.slice(pivot + 1), focused.nextSibling);
+  }
+}
+
+/** Walks along the list from `cursor` and inserts whatever is not already in its place. */
+function place(list, nodes, cursor, end = null) {
+  for (const node of nodes) {
+    if (node === cursor) cursor = cursor.nextSibling;
+    else list.insertBefore(node, cursor ?? end);
+  }
+}
+
+/** Runs `change` and then scrolls so that the row in use, or the top one on screen, has not moved. */
+function keepPlace(change) {
+  const top = (node) => node.getBoundingClientRect().top;
+  const onScreen = (node) => {
+    const box = node.getBoundingClientRect();
+    return box.bottom > 0 && box.top < innerHeight;
+  };
+  const children = [...$("#list").children];
+  const focused = children.find((node) => node.contains(document.activeElement) && onScreen(node));
+  const scrolled = $("#list").getBoundingClientRect().top < 0;
+  const anchors = [focused, ...(scrolled ? children.filter(onScreen) : [])].filter(Boolean)
+    .map((node) => [node, top(node)]);
+  change();
+  const anchor = anchors.find(([node]) => node.isConnected);
+  if (!anchor) return;
+  const moved = top(anchor[0]) - anchor[1];
+  if (Math.abs(moved) >= 1) window.scrollBy({ top: moved, behavior: "instant" });
+}
+
+/** A line above the list that names players with unsaved text, wherever they are. */
+function drawUnsaved() {
+  const box = $("#unsaved");
+  const stuck = [...drafts].filter(([, all]) => Object.values(all).some((d) => ["failed", "conflict"].includes(d.state)));
+  const key = stuck.map(([id]) => id).join();
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.hidden = !stuck.length;
+  box.replaceChildren();
+  if (!stuck.length) return;
+  box.append(el("span", {}, stuck.length === 1 ? "Not saved yet: " : `Not saved yet (${stuck.length}): `));
+  for (const [id] of stuck.slice(0, 5)) {
+    box.append(el("button", { type: "button", onclick: () => goTo(id) }, plain(players.get(id)?.name ?? "a player")));
+  }
+}
+
+// ---------- One row ----------
+
+class Row {
+  constructor(id) {
+    this.id = id;
+    this.node = $("#row-template").content.firstElementChild.cloneNode(true);
+    this.shown = {}; // the values on screen that came from the database
+    this.inputs = {};
+    this.cells = Object.fromEntries(["name", "sub", "country", "utr", "class", "ig", "status", "notes", "meta", "edit", "state"]
+      .map((name) => [name, $(`.${name}`, this.node)]));
+    if (canEdit) this.addControls();
+    this.update();
+  }
+
+  addControls() {
+    const status = el("select", { class: "status-select" }, ...STATUSES.map((s) => el("option", { value: s }, s)));
+    status.addEventListener("change", () => {
+      stay.add(this.id);
+      setDraft(this.id, "status", status.value, this.shown.status);
+      this.save();
+    });
+    const notes = el("textarea", { rows: 1, maxlength: 2000, placeholder: "Add a note" });
+    notes.addEventListener("input", () => {
+      stay.add(this.id);
+      setDraft(this.id, "notes", notes.value, this.shown.notes);
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.save(), AUTOSAVE_MS);
+    });
+    for (const field of [status, notes]) {
+      field.addEventListener("blur", () => {
+        clearTimeout(this.timer);
+        this.save();
+        this.update();
+      });
+    }
+    this.inputs = { status, notes };
+    this.notes = notes;
+    this.cells.status.append(status);
+    this.cells.notes.append(notes);
+    this.button = el("button", { type: "button", onclick: () => actions.edit(this.id) }, "Edit");
+    this.cells.edit.append(this.button);
+  }
+
+  /** True while this row must not leave the screen. */
+  busy() {
+    return drafts.has(this.id) || this.node.contains(document.activeElement);
+  }
+
+  async save() {
+    const waiting = Object.values(drafts.get(this.id) ?? {}).some((draft) => ["typing", "failed"].includes(draft.state));
+    if (!waiting) return;
+    const theirs = await saveDrafts(this.id);
+    if (theirs) actions.merged(theirs);
+  }
+
+  update() {
+    const player = players.get(this.id);
+    if (!player) return;
+    const { cells, inputs } = this;
+    const name = plain(player.name);
+    setText(cells.name, name);
+    const sub = [];
+    if (player.college) sub.push(inSentence(player.college));
+    if (!player.class_year && player.class_note) sub.push(inSentence(player.class_note));
+    setText(cells.sub, sub.join(" · "));
+    this.fact("country", player.country, "No country");
+    this.fact("utr", player.utr === null ? null : showValue("utr", player.utr), "No UTR");
+    this.fact("class", player.class_year, "No class");
+    this.updateInstagram(player);
+    if (canEdit) {
+      this.updateField("status", player);
+      this.updateField("notes", player);
+      inputs.status.dataset.status = inputs.status.value;
+      inputs.status.setAttribute("aria-label", `Status of ${name}`);
+      inputs.notes.setAttribute("aria-label", `Notes on ${name}`);
+      this.button.setAttribute("aria-label", `Edit ${name}`);
+    } else {
+      if (!cells.status.firstChild) cells.status.append(el("span", { class: "status-select" }));
+      setText(cells.status.firstChild, player.status);
+      cells.status.firstChild.dataset.status = player.status;
+      setText(cells.notes, player.notes);
+    }
+    this.updateTime();
+    this.updateState(player);
+  }
+
+  fact(name, value, missing) {
+    setText(this.cells[name], value === null ? missing : String(value));
+    this.cells[name].classList.toggle("none", value === null);
+  }
+
+  updateTime() {
+    const player = players.get(this.id);
+    if (!player) return;
+    const who = player.updated_by ? nameOf(player.updated_by) ?? "a former member" : "";
+    setText(this.cells.meta, [who, ago(player.updated_at)].filter(Boolean).join(", "));
+    this.cells.meta.title = new Date(player.updated_at).toLocaleString();
+  }
+
+  /** Shows the database value, but never touches a field that is being edited. */
+  updateField(field, player) {
+    const input = this.inputs[field];
+    const draft = drafts.get(this.id)?.[field];
+    if (draft) {
+      if (input.value !== draft.value) input.value = draft.value;
+      return;
+    }
+    if (input.value !== player[field]) {
+      if (document.activeElement === input) return; // shown[field] keeps what the user is looking at
+      input.value = player[field];
+    }
+    this.shown[field] = player[field];
+  }
+
+  updateInstagram(player) {
+    if (this.shown.instagram === player.instagram && this.cells.ig.firstChild) return;
+    this.shown.instagram = player.instagram;
+    this.cells.ig.replaceChildren(player.instagram
+      ? el("a", { href: instagramUrl(player.instagram), target: "_blank", rel: "noopener noreferrer" },
+        `@${player.instagram}`, el("span", { class: "visually-hidden" }, " on Instagram, opens a new tab"))
+      : el("span", { class: "none" }, "No Instagram"));
+  }
+
+  /** The line under the row: saving, saved, or what went wrong. */
+  updateState(player) {
+    const all = Object.entries(drafts.get(this.id) ?? {});
+    const key = JSON.stringify([all.map(([field, d]) => [field, d.state, d.error, d.theirs]), Boolean(player.gone)]);
+    if (this.stateKey === key) return;
+    const wasSaving = this.stateKey?.includes('"saving"');
+    this.stateKey = key;
+    const box = this.cells.state;
+    const problem = all.some(([, d]) => ["failed", "conflict"].includes(d.state)) || player.gone;
+    const parts = all.map(([field, draft]) => this.describe(field, draft, player)).filter(Boolean);
+    clearTimeout(this.savedTimer);
+    if (!all.length && wasSaving) {
+      parts.push("Saved");
+      this.savedTimer = setTimeout(() => { box.hidden = true; }, 2500);
+    }
+    box.className = problem ? "state bad" : "state";
+    if (problem) box.setAttribute("role", "alert");
+    else box.removeAttribute("role");
+    box.replaceChildren(...parts);
+    box.hidden = !parts.length;
+  }
+
+  describe(field, draft, player) {
+    const label = LABELS[field];
+    const input = this.inputs[field];
+    const button = (text, onclick) => el("button", { type: "button", onclick: () => {
+      input?.focus({ preventScroll: true }); // the button is about to disappear
+      onclick();
+    } }, text);
+    const discard = () => {
+      dropDraft(this.id, field);
+      const now = players.get(this.id);
+      if (input && now) input.value = now[field];
+      draw([this.id]);
+    };
+    const typed = canEdit ? "What you entered is still here. " : `You entered: ${showValue(field, draft.value)} `;
+    if (player.gone) {
+      return el("p", {}, `Someone deleted this player. ${label} not saved; copy the text if you need it. `, button("Remove from list", discard));
+    }
+    if (draft.state === "saving") return "Saving…";
+    if (draft.state === "failed") {
+      return el("p", {}, `${label} not saved. ${draft.error} ${typed}`,
+        button("Try again", () => this.save()), button("Undo my change", discard));
+    }
+    if (draft.state === "conflict") {
+      const who = nameOf(player.updated_by) ?? "Someone else";
+      return el("p", {}, `${label} not saved. ${who} changed it to: `,
+        el("q", {}, showValue(field, draft.theirs)), " ",
+        button("Keep mine", () => keepMine(this.id, field)), button("Use theirs", discard));
+    }
+    return null;
+  }
+}
+
+export function updateTimes() {
+  for (const row of rows.values()) if (row.node.isConnected) row.updateTime();
+}
+
+function ago(iso) {
+  const minutes = Math.floor((Date.now() - Date.parse(iso)) / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 60 * 24) return `${Math.floor(minutes / 60)} h ago`;
+  const days = Math.floor(minutes / 1440);
+  if (days < 14) return days === 1 ? "yesterday" : `${days} days ago`;
+  return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+}

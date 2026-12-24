@@ -1,0 +1,13 @@
+#!/bin/sh
+# Runs before every commit and stops it if private data is staged. commit-msg and
+# pre-push use this file too, to find Python and start the check.
+# Turn the hooks on once per copy of the project:  git config core.hooksPath tools/hooks
+# GitHub Desktop may start this with a short PATH, so Python is looked for by full path.
+root=$(git rev-parse --show-toplevel) || exit 1
+for python in /usr/bin/python3 /opt/anaconda3/bin/python3 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+  if [ -x "$python" ] && "$python" -c 'import sys; sys.exit(sys.version_info < (3, 8))' 2>/dev/null </dev/null; then
+    PYTHONDONTWRITEBYTECODE=1 exec "$python" "$root/tools/check_no_private_data.py" "$@"
+  fi
+done
+echo "BLOCKED  Python 3 was not found, so the private-data check could not run." >&2
+exit 1

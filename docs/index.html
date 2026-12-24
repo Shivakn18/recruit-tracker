@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://gbrkfsaidiyvpxproddq.supabase.co; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="color-scheme" content="light dark">
+<title>Recruit Tracker</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="styles.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<noscript>This site needs JavaScript turned on.</noscript>
+
+<!-- Stays hidden until app.js has checked that the page is not inside a frame. -->
+<div id="root" hidden>
+
+  <p id="password-tip" class="notice" hidden>
+    Were you given a temporary password? Choose your own now.
+    <button type="button" id="tip-change">Change password</button>
+    <button type="button" id="tip-close" class="link">Not now</button>
+  </p>
+
+  <!-- Sign-in screens: one form shows at a time -->
+  <main id="auth" class="auth" hidden>
+    <h1 class="app-name">Recruit Tracker</h1>
+    <p id="auth-notice" class="notice" role="status" hidden></p>
+
+    <section id="screen-message" hidden>
+      <h2 id="message-title" tabindex="-1"></h2>
+      <p id="message-text"></p>
+      <div class="actions">
+        <button type="button" id="message-retry" class="primary">Try again</button>
+        <button type="button" id="message-signout">Sign out</button>
+      </div>
+    </section>
+
+    <form id="screen-login" hidden>
+      <h2>Sign in</h2>
+      <label>Email <input name="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+      <p class="error" role="alert" hidden></p>
+      <button class="primary">Sign in</button>
+      <button type="button" class="link" id="go-forgot">Forgot your password?</button>
+    </form>
+
+    <form id="screen-forgot" hidden>
+      <h2>Reset your password</h2>
+      <p>We will email you a link to choose a new one.</p>
+      <label>Email <input name="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+      <p class="error" role="alert" hidden></p>
+      <button class="primary">Send the link</button>
+      <button type="button" class="link back-to-login">Back to sign in</button>
+    </form>
+
+    <form id="screen-password" hidden>
+      <h2>Choose a password</h2>
+      <p>For <strong id="password-email"></strong>. Use at least 12 characters. A few unrelated words work well.</p>
+      <input class="visually-hidden" name="email" type="email" autocomplete="username" tabindex="-1" aria-hidden="true" readonly>
+      <label>New password <input name="password" type="password" autocomplete="new-password" minlength="12" required></label>
+      <label class="check"><input type="checkbox" name="show"> Show password</label>
+      <p class="error" role="alert" hidden></p>
+      <button class="primary">Save password</button>
+      <button type="button" class="link back-to-login">Cancel</button>
+    </form>
+
+    <form id="screen-code" hidden>
+      <h2>Enter your code</h2>
+      <p>Open your authenticator app and type the 6-digit code.</p>
+      <label>Code <input name="code" class="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required></label>
+      <p class="error" role="alert" hidden></p>
+      <button class="primary">Continue</button>
+      <p class="muted">Lost the phone with your codes? Ask the owner of this site to reset it.</p>
+      <button type="button" class="link back-to-login">Use a different login</button>
+    </form>
+
+    <form id="screen-enrol" hidden>
+      <h2>Set up your authenticator</h2>
+      <p>Each sign-in needs a code from an app on your phone. Google Authenticator, Microsoft Authenticator and Apple Passwords all work.</p>
+      <ol>
+        <li>In the app, add an account and scan this picture.
+          <img id="enrol-qr" alt="QR code for your authenticator app. The same key is written below." width="200" height="200">
+          <p>On this phone already? Type this key into the app instead:</p>
+          <code id="enrol-secret"></code>
+          <button type="button" id="enrol-copy">Copy key</button>
+        </li>
+        <li>Type the 6-digit code the app shows.
+          <label>Code <input name="code" class="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required></label>
+        </li>
+      </ol>
+      <p class="error" role="alert" hidden></p>
+      <button class="primary">Finish</button>
+      <button type="button" class="link back-to-login">Cancel</button>
+    </form>
+  </main>
+
+  <!-- The tracker itself -->
+  <div id="tracker" hidden>
+    <header class="top">
+      <h1 class="app-name">Recruit Tracker</h1>
+      <span id="live" class="muted"></span>
+      <span id="link-name" hidden></span>
+      <button type="button" id="add-player" class="primary" hidden>Add player</button>
+      <div class="menu">
+        <button type="button" id="menu-button" aria-expanded="false" aria-controls="menu-items">Menu</button>
+        <div id="menu-items" hidden>
+          <p id="who" class="muted"></p>
+          <button type="button" data-action="import" class="owner">Import CSV</button>
+          <button type="button" data-action="export" class="owner">Export CSV</button>
+          <button type="button" data-action="utr" class="owner">Export for UTR lookup</button>
+          <button type="button" data-action="people" class="owner">People</button>
+          <button type="button" data-action="history" class="owner">History</button>
+          <button type="button" data-action="password">Change password</button>
+          <button type="button" data-action="signout">Sign out</button>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <nav id="tabs" class="tabs" aria-label="Class"></nav>
+      <div id="sides" class="sides" role="group" aria-label="International or American"></div>
+
+      <div class="search">
+        <input id="search" type="search" placeholder="Find a player" aria-label="Find a player by name" autocomplete="off" spellcheck="false">
+        <label class="check"><input id="search-all" type="checkbox"> All tabs</label>
+      </div>
+
+      <details id="filters">
+        <summary>Filter and sort<span id="filters-on"></span></summary>
+        <div class="filters">
+          <label>Status <select id="filter-status"></select></label>
+          <label>UTR from <input id="filter-min" type="number" inputmode="decimal" min="0" max="16.5" step="0.01"></label>
+          <label>UTR to <input id="filter-max" type="number" inputmode="decimal" min="0" max="16.5" step="0.01"></label>
+          <label>Sort by
+            <select id="sort">
+              <option value="utr-desc">UTR, highest first</option>
+              <option value="utr-asc">UTR, lowest first</option>
+              <option value="name">Name, A to Z</option>
+            </select>
+          </label>
+          <button type="button" id="filters-clear">Clear</button>
+        </div>
+      </details>
+
+      <div id="unsaved" class="unsaved" role="alert" hidden></div>
+      <h2 id="count" class="count" aria-live="polite"></h2>
+      <div class="columns" aria-hidden="true">
+        <span>Name</span><span>Country</span><span>UTR</span><span>Class</span><span>Instagram</span><span>Status</span><span>Notes</span><span>Last change</span><span></span>
+      </div>
+      <ul id="list" class="list"></ul>
+      <button type="button" id="more" hidden></button>
+      <div id="empty" class="empty" hidden></div>
+    </main>
+  </div>
+
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+</div>
+
+<template id="row-template">
+  <li class="row">
+    <div class="who"><strong class="name"></strong><span class="sub"></span></div>
+    <span class="country"></span>
+    <span class="utr"></span>
+    <span class="class"></span>
+    <span class="ig"></span>
+    <span class="status"></span>
+    <span class="notes"></span>
+    <span class="meta"></span>
+    <span class="edit"></span>
+    <div class="state" hidden></div>
+  </li>
+</template>
+</body>
+</html>

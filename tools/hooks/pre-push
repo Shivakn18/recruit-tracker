@@ -1,0 +1,4 @@
+#!/bin/sh
+# Last gate before GitHub: checks every commit being pushed, also merges and
+# commits that skipped the other checks. Git lists what is pushed on standard input.
+exec sh "$(dirname "$0")/pre-commit" --push "$1"
