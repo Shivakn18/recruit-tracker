@@ -1,6 +1,6 @@
 // The player list: tabs, sides, search, filters and the rows.
-import { $, el, setText } from "./dom.js";
-import { TABS, SIDES, STATUSES, LABELS, tabOf, sideOf, foldName, instagramUrl, showValue, plain, inSentence } from "./players.js";
+import { $, el, setText, toast } from "./dom.js";
+import { TABS, SIDES, CHOICES, COMMITTED, LABELS, statusOf, tabOf, sideOf, foldName, instagramUrl, showValue, plain, inSentence } from "./players.js";
 import { players, nameOf, drafts, setDraft, dropDraft, keepMine, saveDrafts } from "./store.js";
 
 const VIEW_KEY = "rt.view"; // only the tab and side, never player data
@@ -23,7 +23,7 @@ export function setUp(callbacks) {
 
   for (const tab of TABS) $("#tabs").append(switchButton(tab, () => choose({ tab })));
   for (const side of SIDES) $("#sides").append(switchButton(side, () => choose({ side })));
-  $("#filter-status").append(el("option", { value: "" }, "Any"), ...STATUSES.map((s) => el("option", { value: s }, s)));
+  $("#filter-status").append(el("option", { value: "" }, "Any"), ...CHOICES.map((s) => el("option", { value: s }, s)));
 
   for (const id of ["search", "search-all", "filter-status", "filter-min", "filter-max", "sort"]) {
     $(`#${id}`).addEventListener("input", redraw);
@@ -121,7 +121,7 @@ function matches(player, f) {
     const name = player.name_key ?? foldName(player.name);
     if (!f.text.split(" ").every((word) => name.includes(word))) return false;
   }
-  if (f.status && player.status !== f.status) return false;
+  if (f.status && statusOf(player) !== f.status) return false;
   if (f.min !== null && !(player.utr !== null && player.utr >= f.min)) return false;
   if (f.max !== null && !(player.utr !== null && player.utr <= f.max)) return false;
   return true;
@@ -296,10 +296,12 @@ class Row {
   }
 
   addControls() {
-    const status = el("select", { class: "status-select" }, ...STATUSES.map((s) => el("option", { value: s }, s)));
+    const status = el("select", { class: "status-select" }, ...CHOICES.map((s) => el("option", { value: s }, s)));
     status.addEventListener("change", () => {
       stay.add(this.id);
-      setDraft(this.id, "status", status.value, this.shown.status);
+      const { value } = status; // setDraft redraws the row, so read the choice first
+      if (value !== COMMITTED) setDraft(this.id, "status", value, this.shown.status);
+      setDraft(this.id, "committed", value === COMMITTED, this.shown.committed);
       this.save();
     });
     const notes = el("textarea", { rows: 1, maxlength: 2000, placeholder: "Add a note" });
@@ -332,8 +334,21 @@ class Row {
   async save() {
     const waiting = Object.values(drafts.get(this.id) ?? {}).some((draft) => ["typing", "failed"].includes(draft.state));
     if (!waiting) return;
+    const before = players.get(this.id);
     const theirs = await saveDrafts(this.id);
     if (theirs) actions.merged(theirs);
+    this.moveIfNeeded(before);
+  }
+
+  /** After "Committed" was chosen or taken back: the player goes to the right tab at once. */
+  moveIfNeeded(before) {
+    const player = players.get(this.id);
+    if (!before || !player || player.gone || before.committed === player.committed) return;
+    toast(`${inSentence(player.name)} is now in ${tabOf(player)}, ${sideOf(player)}.`);
+    if (drafts.has(this.id) || document.activeElement === this.notes) return; // still being edited
+    stay.delete(this.id);
+    if (this.node.contains(document.activeElement)) document.activeElement.blur();
+    draw([this.id]);
   }
 
   update() {
@@ -351,7 +366,7 @@ class Row {
     this.fact("class", player.class_year, "No class");
     this.updateInstagram(player);
     if (canEdit) {
-      this.updateField("status", player);
+      this.updateStatus(player);
       this.updateField("notes", player);
       inputs.status.dataset.status = inputs.status.value;
       inputs.status.setAttribute("aria-label", `Status of ${name}`);
@@ -359,8 +374,8 @@ class Row {
       this.button.setAttribute("aria-label", `Edit ${name}`);
     } else {
       if (!cells.status.firstChild) cells.status.append(el("span", { class: "status-select" }));
-      setText(cells.status.firstChild, player.status);
-      cells.status.firstChild.dataset.status = player.status;
+      setText(cells.status.firstChild, statusOf(player));
+      cells.status.firstChild.dataset.status = statusOf(player);
       setText(cells.notes, player.notes);
     }
     this.updateTime();
@@ -378,6 +393,21 @@ class Row {
     const who = player.updated_by ? nameOf(player.updated_by) ?? "a former member" : "";
     setText(this.cells.meta, [who, ago(player.updated_at)].filter(Boolean).join(", "));
     this.cells.meta.title = new Date(player.updated_at).toLocaleString();
+  }
+
+  /** The status menu shows two fields: the committed mark and the contact status. */
+  updateStatus(player) {
+    const input = this.inputs.status;
+    const mine = drafts.get(this.id) ?? {};
+    const value = statusOf({
+      committed: mine.committed ? mine.committed.value : player.committed,
+      status: mine.status ? mine.status.value : player.status,
+    });
+    if (input.value !== value) {
+      if (document.activeElement === input && !mine.committed && !mine.status) return; // as in updateField
+      input.value = value;
+    }
+    for (const field of ["committed", "status"]) if (!mine[field]) this.shown[field] = player[field];
   }
 
   /** Shows the database value, but never touches a field that is being edited. */
@@ -428,7 +458,7 @@ class Row {
 
   describe(field, draft, player) {
     const label = LABELS[field];
-    const input = this.inputs[field];
+    const input = this.inputs[field === "committed" ? "status" : field];
     const button = (text, onclick) => el("button", { type: "button", onclick: () => {
       input?.focus({ preventScroll: true }); // the button is about to disappear
       onclick();
@@ -436,7 +466,7 @@ class Row {
     const discard = () => {
       dropDraft(this.id, field);
       const now = players.get(this.id);
-      if (input && now) input.value = now[field];
+      if (input && now) input.value = field === "notes" ? now.notes : statusOf(now);
       draw([this.id]);
     };
     const typed = canEdit ? "What you entered is still here. " : `You entered: ${showValue(field, draft.value)} `;

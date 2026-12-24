@@ -1,6 +1,11 @@
 // The rules about a player: which tab, which side, what values are allowed.
 
 export const STATUSES = ["Not texted", "Texted", "Requested", "Already in contact", "Wrong"];
+/** "Committed" is not stored as a status: it is the committed mark. The contact status is kept underneath. */
+export const COMMITTED = "Committed";
+export const CHOICES = [...STATUSES, COMMITTED];
+export const statusOf = (player) => (player.committed ? COMMITTED : player.status);
+
 export const TABS = ["2026", "2027", "2028", "2029", "2030+", "Committed", "Older", "Needs check"];
 export const SIDES = ["International", "American"];
 export const FIELDS = ["name", "country", "utr", "class_year", "class_note", "committed", "college", "instagram", "status", "notes"];

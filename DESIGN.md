@@ -71,7 +71,8 @@ Tabs: `2026` `2027` `2028` `2029` `2030+` `Committed` `Older` `Needs check`, wit
 Inside EVERY tab: International / American buttons with counts (American = country USA). Remember tab and side for the visit.
 Tools: name search (accent-insensitive), status filter, UTR min/max, sort by UTR or name. Search has an "All tabs" option.
 Row: name, country, UTR, class, college (Committed), Instagram link (https://www.instagram.com/<handle>/), status select in color, notes, "updated by, when". class_note shows in Needs check. Edit dialog for all fields; add player; owner only: delete (with confirm), Import CSV (preview counts, then RPC), Export CSV, People (list/add/role/deactivate), History (audit log). Viewers see no edit controls.
-Status colors: Texted #C6EFCE, Requested #FFEB9C, Already in contact #BDD7EE, Wrong #FFC7CE, Not texted #D9D9D9, dark text on all.
+Status colors: Texted #C6EFCE, Requested #FFEB9C, Already in contact #BDD7EE, Wrong #FFC7CE, Not texted #D9D9D9, Committed #DCC8F2, dark text on all.
+"Committed" in the status menu and filter is not a stored status: choosing it sets `committed`, which moves the player to the Committed tab. The contact status stays stored underneath; choosing another status clears `committed`.
 Works well at 375 px wide (rows become cards) and on desktop; keyboard and screen-reader usable; light and dark. Plain calm styling, name in config: "Recruit Tracker". No school logo or branding.
 Export columns = CSV columns below, all tabs.
 

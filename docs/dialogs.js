@@ -1,6 +1,6 @@
 // The windows: edit/add player, import, export, people and history.
 import { $, el, ask, onSubmit, openDialog, toast } from "./dom.js";
-import { FIELDS, LABELS, inSentence, STATUSES, TABS, readPlayer, showValue, tabOf, sideOf } from "./players.js";
+import { FIELDS, LABELS, inSentence, STATUSES, CHOICES, COMMITTED, TABS, readPlayer, showValue, tabOf, sideOf } from "./players.js";
 import * as store from "./store.js";
 import * as api from "./api.js";
 import { changePassword, coachLinkAddress } from "./auth.js";
@@ -26,7 +26,7 @@ const INPUTS = {
   committed: () => el("input", { type: "checkbox" }),
   college: () => el("input", { maxlength: 120, autocomplete: "off" }),
   instagram: () => el("input", { placeholder: "@name or profile link", autocapitalize: "none", spellcheck: "false", autocomplete: "off" }),
-  status: () => el("select", {}, ...STATUSES.map((s) => el("option", { value: s }, s))),
+  status: () => el("select", {}, ...CHOICES.map((s) => el("option", { value: s }, s))),
   notes: () => el("textarea", { rows: 4, maxlength: 2000 }),
 };
 const HINTS = { country: "3 letters", class_year: "year", class_note: "why the class needs checking" };
@@ -55,8 +55,17 @@ export function openPlayer(id, { isOwner, onSaved }) {
     form.append(el("label", { class: field === "committed" ? "check" : `field-${field}` },
       ...(field === "committed" ? [input, label] : [label, input]), problems[field]));
   }
-  const read = () => readPlayer(Object.fromEntries(FIELDS.map((field) =>
-    [field, field === "committed" ? (inputs[field].checked ? "yes" : "no") : inputs[field].value])));
+  // The Committed box and "Committed" in the status menu are one and the same thing.
+  let contact = inputs.status.value; // the contact status, kept while she is committed
+  const showCommitted = () => { inputs.status.value = inputs.committed.checked ? COMMITTED : contact; };
+  inputs.committed.addEventListener("change", showCommitted);
+  inputs.status.addEventListener("change", () => {
+    inputs.committed.checked = inputs.status.value === COMMITTED;
+    if (!inputs.committed.checked) contact = inputs.status.value;
+  });
+  showCommitted();
+  const read = () => readPlayer(Object.fromEntries(FIELDS.map((field) => [field,
+    field === "committed" ? (inputs[field].checked ? "yes" : "no") : field === "status" ? contact : inputs[field].value])));
   const startValues = read().values;
   const typedText = () => FIELDS.map((field) => (field === "committed" ? inputs[field].checked : inputs[field].value)).join("\n");
   const typedAtStart = typedText();
