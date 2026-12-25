@@ -96,6 +96,9 @@ label.check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .scout-result { display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .back { justify-self: start; padding-inline: 0; }
 .table-scroll { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+.scout-head { display: grid; gap: 8px; min-width: 0; }
+.badge.checked { display: inline-block; background: #C6EFCE; color: #1b1b1b; font-weight: 600; }
+.tournament .badge.checked { margin: 4px 0 8px; }
 .scout-result table { width: 100%; min-width: 1320px; border-collapse: separate; border-spacing: 0; font-size: .95rem; overflow-wrap: normal; }
 .scout-result th, .scout-result td { padding: 8px 10px; text-align: left; vertical-align: middle; border-bottom: 1px solid var(--line); }
 .scout-result th { color: var(--soft); font-size: .85rem; }

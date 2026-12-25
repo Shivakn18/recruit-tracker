@@ -195,9 +195,11 @@ function filtered(all) {
     if (!words.every((word) => text.includes(word))) return false;
     if (level && row.level !== level) return false;
     if (place && row.region !== place) return false;
-    if (month === "past" ? row.ends >= now : month ? !row.starts.startsWith(month) : row.ends < now && scout !== "done") return false;
+    if (month === "past" ? row.ends >= now : month ? !row.starts.startsWith(month) : row.ends < now && !["done", "checked", "unchecked"].includes(scout)) return false;
     if (scout === "girls") return row.draws.length > 0;
     if (scout === "done") return row.scouted_count > 0;
+    if (scout === "checked") return Boolean(row.verified_at);
+    if (scout === "unchecked") return row.scouted_count > 0 && !row.verified_at;
     return !scout || row.scout === scout;
   }).sort((a, b) => a.starts.localeCompare(b.starts) || levelOrder(a.level) - levelOrder(b.level) || a.name.localeCompare(b.name));
 }
@@ -224,7 +226,7 @@ function render() {
     ...months.map((month) => [month, day(`${month}-01`, { month: "long", year: "numeric" })]),
     ...(all.some((row) => row.ends < now) ? [["past", "Past"]] : [])]);
   options($("#tournament-scout"), [["", "All"]], [
-    ...(source === "USTA" ? [["girls", "With girls' 18s or 16s"]] : []), ["requested", "Scout requested"], ["done", "Scouted"], ["no list", "Entry list not out"]]);
+    ...(source === "USTA" ? [["girls", "With girls' 18s or 16s"]] : []), ["requested", "Scout requested"], ["done", "Scouted"], ["checked", "Double-checked"], ["unchecked", "Not double-checked yet"], ["no list", "Entry list not out"]]);
 
   if (!loaded) { setText($("#tournament-count"), "Loading tournaments…"); return; }
   const rows = filtered(all);
@@ -245,10 +247,40 @@ function card(row) {
   return el("li", { class: "tournament", "data-id": row.id },
     el("h3", {}, plain(row.name)), el("p", {}, line(row)),
     row.source === "USTA" ? el("p", { class: "muted" }, girls(row)) : null,
-    el("p", {}, link(row)), scoutPart(row));
+    el("p", {}, link(row)), checkLabel(row), scoutPart(row));
 }
 
 const when = (iso) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+
+/** Everybody sees whether a person looked through what the scout found. */
+function checkLabel(row) {
+  if (!row.scouted_count) return null;
+  if (!row.verified_at) return el("p", { class: "muted" }, "Not double-checked yet");
+  return el("p", {}, el("span", { class: "badge checked" }, `✓ Double-checked by ${plain(store.nameOf(row.verified_by) ?? "someone")}, ${when(row.verified_at)}`));
+}
+
+/** On the results page also the button, for those who can edit. */
+function checkPart(row) {
+  return el("div", { class: "actions" }, checkLabel(row), canEdit
+    ? el("button", { type: "button", id: "verify", class: row.verified_at ? "link" : "", onclick: (event) => verify(row, !row.verified_at, event.target) },
+      row.verified_at ? "Remove double-check" : "Mark as double-checked") : null);
+}
+
+async function verify(row, wanted, button) {
+  button.disabled = true;
+  try {
+    await api.verifyScout(row.id, wanted, results.scoutedAt);
+    toast(wanted ? "Marked as double-checked. Everyone can see it." : "Double-check removed.");
+  } catch (error) {
+    if (!error.sessionEnded) toast(error.message, true);
+  }
+  try {
+    await load(false);
+    await loadResults();
+  } catch { /* the next live update brings it */ }
+  render();
+  $("#verify")?.focus({ preventScroll: true });
+}
 
 /** What stands below the link: the Scout button, or how far the scout is. */
 function scoutPart(row) {
@@ -338,8 +370,15 @@ function renderResults() {
   const shown = rows.filter((player) => player.draw === draw18or16);
   const count = (outcome) => new Set(rows.filter((player) => player.outcome === outcome).map((player) => player.player_id)).size;
   // Drawn anew only when the list itself is another one, so a menu or note in use is never taken away.
-  const key = JSON.stringify([open, results.scoutedAt, row.updated_at, draw18or16, canEdit, shown.map((player) => (store.players.has(player.player_id) ? 1 : 0)).join("")]);
+  const top = () => el("div", { class: "scout-head" }, ...head,
+    el("p", {}, `Scouted on ${when(row.scouted_at)}: ${row.scouted_count} ${row.scouted_count === 1 ? "girl" : "girls"}. ${count("new")} new, ${count("updated")} updated, ${count("same")} without changes.`),
+    checkPart(row),
+    el("div", { class: "actions" }, el("button", { type: "button", class: "primary", onclick: () => exportResults(row, rows) }, "Export")),
+    scoutPart(row) ?? "");
+  const key = JSON.stringify([open, results.scoutedAt, draw18or16, canEdit, shown.map((player) => (store.players.has(player.player_id) ? 1 : 0)).join("")]);
   if (box.dataset.key === key) {
+    if (box.dataset.version !== row.updated_at) $(".scout-head", box).replaceWith(top());
+    box.dataset.version = row.updated_at;
     for (const each of resultRows.values()) each.update();
     return;
   }
@@ -349,16 +388,14 @@ function renderResults() {
     el("thead", {}, el("tr", {}, ...headings.map((text) => el("th", { scope: "col" }, text)))),
     el("tbody", {}, ...shown.map(resultRow)));
   const { scrollLeft = 0 } = $(".table-scroll", box) ?? {};
-  box.replaceChildren(...head,
-    el("p", {}, `Scouted on ${when(row.scouted_at)}: ${row.scouted_count} ${row.scouted_count === 1 ? "girl" : "girls"}. ${count("new")} new, ${count("updated")} updated, ${count("same")} without changes.`),
-    el("div", { class: "actions" }, el("button", { type: "button", class: "primary", onclick: () => exportResults(row, rows) }, "Export")),
-    scoutPart(row) ?? "",
+  box.replaceChildren(top(),
     draws.length > 1 ? el("div", { class: "sides", role: "group", "aria-label": "Age group" }, ...draws.map((name) =>
       el("button", { type: "button", "aria-pressed": String(name === draw18or16), onclick: () => { draw18or16 = name; renderResults(); } },
         `Girls' ${name} `, el("span", { class: "n" }, String(rows.filter((player) => player.draw === name).length))))) : el("h3", {}, `Girls' ${draws[0]}`),
     el("div", { class: "table-scroll", tabindex: "0", role: "region", "aria-label": `Girls' ${draw18or16}` }, table));
   $(".table-scroll", box).scrollLeft = scrollLeft;
   box.dataset.key = key;
+  box.dataset.version = row.updated_at;
 }
 
 /** One girl: the same menu, notes and Edit button as in the player list. */

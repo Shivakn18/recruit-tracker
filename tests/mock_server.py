@@ -78,12 +78,12 @@ COLUMNS = {
     "members": ("user_id", "display_name", "role", "active", "created_at", "approved_at"),
     "audit_log": ("id", "at", "actor", "action", "player_id", "before", "after"),
     "tournaments": ("id", "source", "source_id", "name", "level", "starts", "ends", "city", "region", "country", "surface", "url", "draws",
-                    "scout", "requested_at", "requested_by", "scouted_at", "scouted_count", "checked_at", "updated_at"),
+                    "scout", "requested_at", "requested_by", "scouted_at", "scouted_count", "checked_at", "updated_at", "verified_at", "verified_by"),
     "scouted_players": ("tournament_id", "draw", "position", "player_id", "name", "country", "home", "utr", "class_year", "class_note",
                         "committed", "college", "instagram", "outcome", "changes", "not_used"),
 }
 LISTED = COLUMNS["tournaments"][1:13]      # what an import of tournaments brings
-KINDS = {"checked_at": "time", "tournament_id": "uuid", "requested_by": "uuid", "requested_at": "time", "scouted_at": "time", "position": "number", "scouted_count": "number", "id": "uuid", "user_id": "uuid", "updated_by": "uuid", "actor": "uuid",
+KINDS = {"verified_at": "time", "verified_by": "uuid", "checked_at": "time", "tournament_id": "uuid", "requested_by": "uuid", "requested_at": "time", "scouted_at": "time", "position": "number", "scouted_count": "number", "id": "uuid", "user_id": "uuid", "updated_by": "uuid", "actor": "uuid",
          "player_id": "uuid", "utr": "number", "class_year": "number",
          "version": "number", "committed": "bool", "active": "bool",
          "created_at": "time", "updated_at": "time", "at": "time", "approved_at": "time"}
@@ -970,7 +970,7 @@ class Handler(BaseHTTPRequestHandler):
                    [("Content-Range", f"{span}/{total if counted else '*'}")])
 
     def rpc(self, store, name, uid, role):
-        signatures = {"import_players": {"rows"}, "import_tournaments": {"rows"}, "refresh_tournaments": {"rows"}, "set_update_key": {"wanted"}, "request_scout": {"tournament", "wanted"},
+        signatures = {"import_players": {"rows"}, "import_tournaments": {"rows"}, "refresh_tournaments": {"rows"}, "set_update_key": {"wanted"}, "request_scout": {"tournament", "wanted"}, "verify_scout": {"tournament", "wanted", "seen"},
                       "import_scout": {"tournament", "rows", "preview"}, "add_member": {"member_email", "member_name", "member_role"},
                       "set_member": {"member_id", "member_role", "member_active"}, "list_members_setup": set(),
                       "open_coach_link": set(), "people_names": set(), "list_coach_links": set(),
@@ -1005,6 +1005,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, self.all_or_nothing(store, refresh))
         if name == "request_scout":
             return self.request_scout(store, uid, role, body)
+        if name == "verify_scout":
+            return self.verify_scout(store, uid, role, body)
         if self.anon:
             raise self.refused(f"permission denied for function {name}")
         if role != "owner":
@@ -1146,6 +1148,22 @@ class Handler(BaseHTTPRequestHandler):
             t.update(scout="done" if t["scouted_count"] else None, requested_at=None, requested_by=None, updated_at=stamp())
         self.reply(204)
 
+    def verify_scout(self, store, uid, role, body):
+        if role not in ("owner", "editor"):
+            raise data_error(401 if self.anon else 403, "42501", "You are not allowed to mark this as double-checked.")
+        t = store.tournaments.get(body["tournament"])
+        if not t:
+            raise bad("This tournament is no longer in the list.")
+        if not t["scouted_count"]:
+            raise bad("There are no results to check yet.")
+        if body["seen"] != t["scouted_at"]:
+            raise bad("There are new results. Look at them first.")
+        if body["wanted"] and not t["verified_at"]:
+            t.update(verified_at=stamp(), verified_by=uid, updated_at=stamp())
+        elif body["wanted"] is False and t["verified_at"]:
+            t.update(verified_at=None, verified_by=None, updated_at=stamp())
+        self.reply(204)
+
     def import_tournaments(self, store, rows):
         if not isinstance(rows, list) or not 1 <= len(rows) <= 2000:
             raise bad("The import must be a list of 1 to 2,000 tournaments.")
@@ -1234,7 +1252,7 @@ class Handler(BaseHTTPRequestHandler):
         counts = {"players": len(listed), "inserted": count("new"), "updated": count("updated"), "unchanged": count("same"),
                   "kept": len({s["player_id"] for s in store.scouted if s["tournament_id"] == t["id"] and s["not_used"]}), "other_country": elsewhere}
         t.update(scouted_count=len(listed) if items else t["scouted_count"], scout="done" if items or t["scouted_count"] else "no list",
-                 scouted_at=stamp(), updated_at=stamp())
+                 scouted_at=stamp(), updated_at=stamp(), **({"verified_at": None, "verified_by": None} if items else {}))
         if body["preview"] is not False:
             raise Undo(counts)
         return counts

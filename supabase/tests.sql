@@ -352,7 +352,7 @@ from unnest(array['service']) as a,
                   'select * from public.people_names()', 'select * from public.list_coach_links()', 'select * from public.members', 'select * from public.audit_log',
                   $q$insert into public.players (name) values ('Not Allowed')$q$, $q$update public.players set notes = 'x'$q$,
                   'delete from public.players', 'delete from public.audit_log', $q$select public.import_players('[]')$q$, 'select * from public.list_members_setup()',
-                  'select * from public.tournaments', 'select * from public.scouted_players', $q$select public.request_scout(gen_random_uuid(), true)$q$,
+                  'select * from public.tournaments', 'select * from public.scouted_players', $q$select public.request_scout(gen_random_uuid(), true)$q$, $q$select public.verify_scout(gen_random_uuid(), true, now())$q$,
                   $q$select public.add_member('newcomer@example.com', 'New', 'owner')$q$,
                   $q$select public.set_member('00000000-0000-4000-8000-000000000002', 'owner', true)$q$,
                   $q$select private.has_role(array['owner'])$q$]) as s;
@@ -841,11 +841,39 @@ from unnest(array['viewer', 'anon +viewonly']) as a;
 select test.value('tournament is done', 'viewer', $q$ select concat_ws('|', scout, scouted_count, scouted_at is not null) from public.tournaments where source_id = 'a' $q$, 'done|5|t');
 select test.value('the same scout again remembers what changed', 'owner', $q$ select public.import_scout(test.t('a'), jsonb_set(rows::jsonb, '{0,utr}', '9.5'), false) from test.scout $q$, '{"kept": 0, "players": 5, "updated": 1, "inserted": 2, "unchanged": 2, "other_country": [3]}');
 select test.value('from the first value to the last', 'owner', $q$ select changes ->> 'utr' from public.scouted_players where name = 'Scout Known' $q$, '[8.00, 9.50]');
+-- Double-checked by a person. The id and time are read as the system, so that only the function decides.
+create function test.verify(source text, wanted boolean, shift interval default '0') returns void language plpgsql as $f$
+declare v record;
+begin
+  select id, at into v from test.scouted_at where key = source;
+  perform public.verify_scout(v.id, wanted, v.at + shift);
+end $f$;
+create view test.scouted_at with (security_invoker = false) as select source_id as key, id, scouted_at as at from public.tournaments;
+grant select on test.scouted_at to public;
+select test.fails('cannot double-check: ' || a, a, $q$ select test.verify('a', true) $q$, '42501', '%not allowed%')
+from unnest(array['anon', 'anon +viewonly', 'viewer', 'stranger', 'owner aal1', 'editor revoked', 'viewer +canedit', 'stranger +canedit']) as a;
+select test.fails('nothing to double-check', 'editor', $q$ select test.verify('i', true) $q$, '22023', '%no results%');
+select test.fails('double-check of an unknown tournament', 'editor', 'select public.verify_scout(gen_random_uuid(), true, now())', '22023', '%no longer%');
+select test.fails('double-check of older results', 'editor', $q$ select test.verify('a', true, '-1 second') $q$, '22023', '%new results%');
+select test.fails('double-check without saying which', 'editor', $q$ select test.verify('a', true, null) $q$, '22023', '%new results%');
+select test.rows('double-checks', 'anon +canedit', $q$ select test.verify('a', true) $q$, 1);
+select test.value('who and when', a, $q$ select concat(verified_by, '|', verified_at > scouted_at, '|', updated_at >= verified_at) from public.tournaments where source_id = 'a' $q$, id::text || '|t|t')
+from test.people, unnest(array['viewer', 'anon +viewonly']) as a where who = 'link:canedit';
+select test.rows('again', 'owner', $q$ select test.verify('a', true) $q$, 1);
+select test.value('the first one stays', 'owner', $q$ select verified_by from public.tournaments where source_id = 'a' $q$, id::text) from test.people where who = 'link:canedit';
+select test.rows('takes the check back', 'editor', $q$ select test.verify('a', false) $q$, 1);
+select test.value('no longer double-checked', 'viewer', $q$ select concat(verified_by, verified_at) from public.tournaments where source_id = 'a' $q$, '');
+select test.rows('double-checks as a person', 'editor', $q$ select test.verify('a', true) $q$, 1);
+select test.fails('nobody writes the check directly', 'owner', $q$ update public.tournaments set verified_at = now() $q$, '42501');
+select test.rows('a preview', 'owner', $q$ select public.import_scout(test.t('a'), rows::jsonb, true) from test.scout $q$, 1);
+select test.rows('an empty list', 'owner', $q$ select public.import_scout(test.t('a'), '[]', false) $q$, 1);
+select test.value('leave the check', 'viewer', $q$ select right(verified_by::text, 1) from public.tournaments where source_id = 'a' $q$, '2');
 select test.rows('a new scout is asked for', 'editor', $q$ select public.request_scout(test.t('a'), true) $q$, 1);
 select test.rows('and taken back', 'editor', $q$ select public.request_scout(test.t('a'), false) $q$, 1);
 select test.value('the old results stay', 'owner', $q$ select scout from public.tournaments where source_id = 'a' $q$, 'done');
 select test.rows('asked for again', 'editor', $q$ select public.request_scout(test.t('a'), true) $q$, 1);
 select test.value('a new scout starts afresh', 'owner', $q$ select public.import_scout(test.t('a'), '[{"draw": "18s", "name": "Scout Known", "country": "USA", "utr": 9.6}]', false) $q$, '{"kept": 0, "players": 1, "updated": 1, "inserted": 0, "unchanged": 0, "other_country": []}');
+select test.value('new results are not double-checked', 'viewer', $q$ select concat(verified_by, verified_at) from public.tournaments where source_id = 'a' $q$, '');
 select test.value('only the new change', 'owner', $q$ select string_agg(changes::text, ' ') from public.scouted_players $q$, '{"utr": [9.50, 9.60]}');
 select test.value('no entry list yet', 'owner', $q$ select public.import_scout(test.t('i'), '[]', false) ->> 'players' $q$, '0');
 select test.value('is remembered', 'owner', $q$ select scout from public.tournaments where source_id = 'i' $q$, 'no list');
@@ -945,12 +973,12 @@ select test.note('exactly the contract''s writable columns: ' || r || ' ' || p,
        and has_column_privilege(r, attrelid, attnum, p))
     = 'name,country,utr,class_year,class_note,committed,college,instagram,status,notes,age_group', 'catalog')
 from unnest(array['INSERT', 'UPDATE']) as p, unnest(array['anon', 'authenticated']) as r;
-select test.note('function closed to service_role, to anon but for five, fixed search_path: ' || p.proname,
-    has_function_privilege('anon', p.oid, 'execute') = (p.proname in ('link_role', 'open_coach_link', 'people_names', 'request_scout', 'refresh_tournaments')) and not has_function_privilege('service_role', p.oid, 'execute')
+select test.note('function closed to service_role, to anon but for six, fixed search_path: ' || p.proname,
+    has_function_privilege('anon', p.oid, 'execute') = (p.proname in ('link_role', 'open_coach_link', 'people_names', 'request_scout', 'verify_scout', 'refresh_tournaments')) and not has_function_privilege('service_role', p.oid, 'execute')
     and 'search_path=""' = any (p.proconfig), p.proconfig::text)
 from pg_proc p where p.pronamespace in ('public'::regnamespace, 'private'::regnamespace);
 select test.note('functions a signed-in user may call',
-    string_agg(p.proname, ',' order by p.proname) = 'add_member,create_coach_link,has_role,import_players,import_scout,import_tournaments,list_coach_links,list_members_setup,people_names,replace_coach_link,request_scout,set_coach_link,set_member,set_update_key,undo_link_changes', string_agg(p.proname, ','))
+    string_agg(p.proname, ',' order by p.proname) = 'add_member,create_coach_link,has_role,import_players,import_scout,import_tournaments,list_coach_links,list_members_setup,people_names,replace_coach_link,request_scout,set_coach_link,set_member,set_update_key,undo_link_changes,verify_scout', string_agg(p.proname, ','))
 from pg_proc p where p.pronamespace in ('public'::regnamespace, 'private'::regnamespace) and has_function_privilege('authenticated', p.oid, 'execute');
 select test.note('index for updated_at polling', to_regclass('public.players_updated_at_idx') is not null, 'catalog');
 

@@ -59,6 +59,8 @@ export async function tournaments(since) {
 /** What a scout found, in the order of the entry list. */
 export const scoutedPlayers = (id) => rest(`scouted_players?select=*&tournament_id=eq.${enc(id)}&order=draw.desc,position&limit=${PAGE}`);
 export const requestScout = (id, wanted) => rpc("request_scout", { tournament: id, wanted });
+/** Double-checked by a person, or not any more. seen: scouted_at of the results on screen. */
+export const verifyScout = (id, wanted, seen) => rpc("verify_scout", { tournament: id, wanted, seen });
 /** Returns the new key, once. With false: turns the weekly update off. */
 export const setUpdateKey = (wanted) => rpc("set_update_key", { wanted });
 export const importTournaments = (rows) => rpc("import_tournaments", { rows });

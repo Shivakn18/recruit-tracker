@@ -151,6 +151,10 @@ create table if not exists public.tournaments (
   unique (source, source_id)
 );
 
+-- A person looked through what the scout found. New results take this away.
+alter table public.tournaments add column if not exists verified_at timestamptz;
+alter table public.tournaments add column if not exists verified_by uuid;
+
 -- The one key of the weekly update on the owner's computer. It can refresh the
 -- tournament lists, which are public anyway, and nothing else.
 create table if not exists private.update_key (
@@ -863,6 +867,40 @@ begin
   end if;
 end $$;
 
+-- "Double-checked by a person" (wanted = true) and taking it back (false), for the
+-- same people. seen = scouted_at of the results they looked at: if a new scout
+-- came in meanwhile, those are not the ones on their screen.
+create or replace function public.verify_scout(tournament uuid, wanted boolean, seen timestamptz)
+returns void
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  t public.tournaments%rowtype;
+begin
+  if private.has_role(array['owner', 'editor']) is not true and private.link_role() is distinct from 'editor' then
+    raise exception 'You are not allowed to mark this as double-checked.' using errcode = '42501';
+  end if;
+  select * into t from public.tournaments x where x.id = verify_scout.tournament for update;
+  if not found then
+    raise exception 'This tournament is no longer in the list.' using errcode = '22023';
+  end if;
+  if t.scouted_count = 0 then
+    raise exception 'There are no results to check yet.' using errcode = '22023';
+  end if;
+  if seen is distinct from t.scouted_at then
+    raise exception 'There are new results. Look at them first.' using errcode = '22023';
+  end if;
+  if wanted and t.verified_at is null then
+    update public.tournaments x
+      set verified_at = clock_timestamp(), verified_by = private.actor(), updated_at = clock_timestamp()
+      where x.id = t.id;
+  elsif wanted is false and t.verified_at is not null then
+    update public.tournaments x
+      set verified_at = null, verified_by = null, updated_at = clock_timestamp()
+      where x.id = t.id;
+  end if;
+end $$;
+
 -- Saves what a scout found and brings the players up to date. Unlike
 -- import_players it also replaces the class year, and the college of a
 -- committed player. It never touches status or notes, never takes away a
@@ -1046,6 +1084,7 @@ begin
     update public.tournaments x
       set scouted_count = case when row_no > 0 then (counts ->> 'players')::int else t.scouted_count end,
           scout = case when row_no > 0 or t.scouted_count > 0 then 'done' else 'no list' end,
+          verified_at = case when row_no = 0 then t.verified_at end, verified_by = case when row_no = 0 then t.verified_by end,
           scouted_at = clock_timestamp(), updated_at = clock_timestamp()
       where x.id = t.id;
     if preview is not false then
@@ -1450,6 +1489,7 @@ revoke all on function
   public.refresh_tournaments(jsonb),
   public.import_scout(uuid, jsonb, boolean),
   public.request_scout(uuid, boolean),
+  public.verify_scout(uuid, boolean, timestamptz),
   public.add_member(text, text, text),
   public.set_member(uuid, text, boolean),
   public.list_members_setup(),
@@ -1467,6 +1507,7 @@ grant execute on function
   public.set_update_key(boolean),
   public.import_scout(uuid, jsonb, boolean),
   public.request_scout(uuid, boolean),
+  public.verify_scout(uuid, boolean, timestamptz),
   public.add_member(text, text, text),
   public.set_member(uuid, text, boolean),
   public.list_members_setup(),
@@ -1479,6 +1520,7 @@ grant execute on function
   to authenticated;
 
 grant execute on function public.people_names(), public.open_coach_link(), public.request_scout(uuid, boolean),
+  public.verify_scout(uuid, boolean, timestamptz),
   public.refresh_tournaments(jsonb) to anon;
 
 -- Things created later by this same role start closed as well. (The PUBLIC
