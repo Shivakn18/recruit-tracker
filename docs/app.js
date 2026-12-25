@@ -18,6 +18,7 @@ const ACTIVE_KEY = "rt.lastActive";
 let me = null; // {id, display_name, role} while the tracker is open
 let draftsOwner = null; // whose unsaved text is kept in memory after a forced sign-out
 let retry = () => {};
+const PAGES = ["home", "lists", "sheet", "tournaments"]; // the menu bar
 
 function start() {
   document.title = CONFIG.APP_NAME;
@@ -40,6 +41,7 @@ function start() {
   });
 
   list.setUp({
+    showPlayers: goToPage,
     edit: (id) => dialogs.openPlayer(id, { isOwner: me?.role === "owner", onSaved: () => list.drawAfterEdit(id) }),
     merged: (player) => toast(`${store.nameOf(player.updated_by) ?? "Someone else"} also changed ${inSentence(player.name)} just now. Both changes are kept.`),
   });
@@ -203,10 +205,38 @@ async function showPlayers() {
   lastFull = Date.now();
   $("#auth").hidden = true;
   $("#tracker").hidden = false;
+  openPage(history.state?.page);
   list.draw();
   setLive(true);
   store.saveAllDrafts(); // text kept from before a forced sign-out
   schedulePoll();
+}
+
+/** Shows one page of the menu bar. The players stay loaded and up to date behind the other pages. */
+function openPage(name) {
+  const page = PAGES.includes(name) ? name : "home";
+  const players = page === "lists" || page === "sheet";
+  if (players) list.showInterface(page);
+  $("#tracker").dataset.page = page;
+  $("#tracker").classList.toggle("sheet", page === "sheet");
+  $("#page-home").hidden = page !== "home";
+  $("#page-tournaments").hidden = page !== "tournaments";
+  $("#page-players").hidden = !players;
+  for (const button of document.querySelectorAll("#pages button")) {
+    if (button.dataset.page === page) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+  window.scrollTo(0, 0);
+}
+
+/**
+ * Opens a page the user asked for. It goes in the history without changing the address (a coach link
+ * lives there), so the Back button and a reload work, and a new visit starts at Home.
+ */
+function goToPage(name) {
+  if ($("#tracker").dataset.page === name) return;
+  history.pushState({ page: name }, "");
+  openPage(name);
 }
 
 /** Asks the server whether I still have access. If not, closes the tracker and returns false. */
@@ -243,6 +273,7 @@ function setMe(person) {
   $(".menu").hidden = auth.usingCoachLink();
   $("#link-name").hidden = !auth.usingCoachLink();
   $("#link-name").textContent = me.display_name;
+  $("#home-name").textContent = me.display_name;
   if (!newRole) return;
   const canEdit = me.role !== "viewer";
   list.setCanEdit(canEdit);
@@ -323,6 +354,7 @@ function leave(reason) {
   $("#password-tip").hidden = true;
   closeTracker({ keepDrafts: Boolean(reason) });
   auth.logout();
+  history.replaceState(null, ""); // the next sign-in starts at Home
   showLogin(reason);
 }
 
@@ -350,6 +382,10 @@ function closeMenu() {
 }
 
 function wireMenu() {
+  for (const button of document.querySelectorAll("#pages button")) {
+    button.addEventListener("click", () => goToPage(button.dataset.page));
+  }
+  window.addEventListener("popstate", () => { if (me && !$("#tracker").hidden) openPage(history.state?.page); });
   $("#tip-change").addEventListener("click", changePassword);
   $("#tip-close").addEventListener("click", () => { $("#password-tip").hidden = true; });
   $("#add-player").addEventListener("click", () =>

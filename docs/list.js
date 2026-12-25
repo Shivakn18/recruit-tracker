@@ -4,7 +4,6 @@ import { TABS, SIDES, CHOICES, COMMITTED, LABELS, AGE_GROUPS, NO_GROUP, SHEETS, 
 import { players, nameOf, drafts, setDraft, dropDraft, keepMine, saveDrafts } from "./store.js";
 
 const VIEW_KEY = "rt.view"; // only the tab and side, never player data
-const INTERFACE_KEY = "rt.interface"; // which of the two interfaces; stays on this device
 const AUTOSAVE_MS = 3000;
 const CHUNK = 250;
 
@@ -29,12 +28,6 @@ export function setUp(callbacks) {
     if (SIDES.includes(saved?.side)) view.side = saved.side;
     if (SHEETS.includes(saved?.sheet)) view.sheet = saved.sheet;
   } catch { /* first visit */ }
-  try {
-    if (localStorage.getItem(INTERFACE_KEY) === "sheet") view.interface = "sheet";
-  } catch { /* storage is switched off */ }
-  $("#interface").value = view.interface;
-  $("#tracker").classList.toggle("sheet", isSheet());
-  $("#interface").addEventListener("change", () => showInterface($("#interface").value));
 
   for (const tab of TABS) $("#tabs").append(switchButton(tab, () => choose({ tab })));
   for (const side of SIDES) $("#sides").append(switchButton(side, () => choose({ side })));
@@ -83,10 +76,9 @@ function choose(change) {
 const filtersStartOpen = () => !isSheet() && matchMedia("(min-width: 900px)").matches;
 
 /** Changes between the class lists and the spreadsheet. Unsaved text lives in the drafts, so it comes along. */
-function showInterface(name) {
+export function showInterface(name) {
+  if (view.interface === name) return;
   view.interface = name;
-  try { localStorage.setItem(INTERFACE_KEY, name); } catch { /* storage is switched off */ }
-  $("#tracker").classList.toggle("sheet", isSheet());
   $("#filters").open = filtersStartOpen();
   rows.clear();
   $("#list").replaceChildren();
@@ -139,6 +131,7 @@ export function reset() {
 function goTo(id) {
   const player = players.get(id);
   if (!player) return;
+  actions.showPlayers(view.interface); // the line with unsaved names is on every page
   emptyFilters();
   choose(isSheet() ? { sheet: sheetOf(player) } : { tab: tabOf(player), side: sideOf(player) });
   while (!rows.get(id)?.node.isConnected && view.limit < players.size) { view.limit += CHUNK; draw(); }

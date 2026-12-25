@@ -54,13 +54,14 @@ label.check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 
 /* Tracker */
 #tracker { max-width: 1400px; margin: 0 auto; padding: 0 12px 80px; }
-.top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 0; }
+.top { min-height: 64px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 0; }
 .top .app-name { font-size: 1.15rem; }
 #live { font-size: .85rem; margin-right: auto; }
 #link-name { font-weight: 600; overflow-wrap: anywhere; }
 /* On a phone the line only appears when something is wrong. */
 @media (max-width: 599px) {
   .top .app-name { margin-right: auto; }
+  #link-name { display: none; } /* it is on Home */
   #live { order: 1; flex-basis: 100%; }
   #live:not(.bad) { display: none; }
 }
@@ -68,6 +69,17 @@ label.check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 #menu-items { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; width: 230px; display: grid; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px; box-shadow: 0 8px 24px #0004; }
 #menu-items button { border: 0; text-align: left; }
 #menu-items p { padding: 6px 12px; font-size: .9rem; }
+
+/* Menu bar, Home and the other pages */
+.pages { display: flex; gap: 4px; margin-bottom: 12px; padding: 4px; background: var(--accent); border-radius: var(--radius); }
+.pages button { flex: 1 1 auto; min-width: 0; padding: 6px 4px; border: 0; background: none; color: var(--on-accent); font-size: .9rem; white-space: nowrap; }
+.pages button[aria-current] { background: var(--card); color: var(--ink); font-weight: 700; }
+.pages button:focus-visible { outline-color: var(--on-accent); outline-offset: -4px; }
+#tracker:not([data-page="lists"], [data-page="sheet"]) #add-player, [data-page="home"] #link-name { display: none; }
+.home { display: grid; justify-items: center; gap: 4px; padding: 22vh 0 0; text-align: center; }
+.home p { font-size: 1.1rem; }
+.home h2 { font-size: clamp(2rem, 8vw, 3.25rem); line-height: 1.15; overflow-wrap: anywhere; }
+.page { display: grid; gap: 8px; padding: 12px 0; }
 
 .tabs, .sides { display: grid; gap: 6px; margin-bottom: 8px; }
 .tabs { grid-template-columns: repeat(4, 1fr); }
@@ -89,7 +101,7 @@ summary { padding: 10px 0; cursor: pointer; color: var(--accent); }
 #password-tip { max-width: 1376px; margin: 12px auto 0; }
 @media (max-width: 1400px) { #password-tip { margin-inline: 12px; } }
 .count { font-size: 1rem; padding: 8px 0; }
-.unsaved { background: var(--bad-page); color: var(--bad); border-radius: var(--radius); padding: 10px 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.unsaved { background: var(--bad-page); color: var(--bad); border-radius: var(--radius); padding: 10px 12px; margin-bottom: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .empty { display: grid; gap: 12px; justify-items: start; padding: 20px 0; }
 
 /* Players: cards on a phone */
@@ -133,6 +145,7 @@ span.status-select { display: inline-block; width: auto; padding: 6px 12px; bord
 
 @media (min-width: 900px) {
   #tracker { padding: 0 24px 80px; }
+  .pages button { flex: none; padding-inline: 22px; font-size: 1rem; }
   .tabs { grid-template-columns: repeat(8, 1fr); }
   .sides { max-width: 420px; }
   .search { max-width: 620px; }
@@ -155,12 +168,11 @@ span.status-select { display: inline-block; width: auto; padding: 6px 12px; bord
 }
 
 /* The spreadsheet view: the same rows, laid out like the Excel sheet. Always light, like Excel. */
-.interface { display: flex; align-items: center; gap: 6px; font-size: .9rem; color: var(--soft); }
-.interface select { color: var(--ink); }
 .commit, .sheet-head, #sheet-tabs, .sheet-only { display: none !important; }
 #tracker.sheet { max-width: none; height: 100dvh; min-height: 480px; display: flex; flex-direction: column; padding-bottom: 8px; }
-.sheet main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.sheet #page-players { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .sheet #tabs, .sheet #sides, .sheet .columns { display: none; }
+.sheet .pages { flex: none; margin-bottom: 6px; }
 .sheet .sheet-only { display: grid !important; }
 .sheet .search { position: static; padding-top: 0; }
 .sheet .filters { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); max-width: 1100px; }

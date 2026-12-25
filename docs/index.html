@@ -103,12 +103,6 @@
       <h1 class="app-name">Recruit Tracker</h1>
       <span id="live" class="muted"></span>
       <span id="link-name" hidden></span>
-      <label class="interface">View
-        <select id="interface">
-          <option value="lists">Class lists</option>
-          <option value="sheet">Spreadsheet</option>
-        </select>
-      </label>
       <button type="button" id="add-player" class="primary" hidden>Add player</button>
       <div class="menu">
         <button type="button" id="menu-button" aria-expanded="false" aria-controls="menu-items">Menu</button>
@@ -125,7 +119,25 @@
       </div>
     </header>
 
-    <main>
+    <nav id="pages" class="pages" aria-label="Main menu">
+      <button type="button" data-page="home">Home</button>
+      <button type="button" data-page="lists">Class lists</button>
+      <button type="button" data-page="sheet">Spreadsheet</button>
+      <button type="button" data-page="tournaments">Tournaments</button>
+    </nav>
+    <div id="unsaved" class="unsaved" role="alert" hidden></div>
+
+    <main id="page-home" class="home" hidden>
+      <p class="muted">Welcome</p>
+      <h2 id="home-name"></h2>
+    </main>
+
+    <main id="page-tournaments" class="page" hidden>
+      <h2>Tournaments</h2>
+      <p class="muted">Nothing here yet.</p>
+    </main>
+
+    <main id="page-players" hidden>
       <nav id="tabs" class="tabs" aria-label="Class"></nav>
       <div id="sides" class="sides" role="group" aria-label="International or American"></div>
 
@@ -158,7 +170,6 @@
         </div>
       </details>
 
-      <div id="unsaved" class="unsaved" role="alert" hidden></div>
       <h2 id="count" class="count" aria-live="polite"></h2>
       <div id="grid">
       <div class="sheet-head">
