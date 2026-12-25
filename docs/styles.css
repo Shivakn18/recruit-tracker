@@ -76,10 +76,30 @@ label.check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .pages button[aria-current] { background: var(--card); color: var(--ink); font-weight: 700; }
 .pages button:focus-visible { outline-color: var(--on-accent); outline-offset: -4px; }
 #tracker:not([data-page="lists"], [data-page="sheet"]) #add-player, [data-page="home"] #link-name { display: none; }
-.home { display: grid; justify-items: center; gap: 4px; padding: 22vh 0 0; text-align: center; }
-.home p { font-size: 1.1rem; }
+.home { display: grid; justify-items: center; gap: 4px; padding: 5vh 0 0; text-align: center; }
+.week { width: 100%; margin-top: 5vh; display: grid; gap: 6px; text-align: left; }
+.week h3:not(:first-child) { margin-top: 14px; }
+.week h4 { margin: 10px 0 2px; }
+.week .tournament p, .week .tournament h3 { font-size: 1rem; margin: 0; }
+.home > p { font-size: 1.1rem; }
 .home h2 { font-size: clamp(2rem, 8vw, 3.25rem); line-height: 1.15; overflow-wrap: anywhere; }
 .page { display: grid; gap: 8px; padding: 12px 0; }
+
+/* Tournaments */
+.tournament-filters { grid-template-columns: 1fr 1fr; }
+.tournament-filters .wide { grid-column: 1 / -1; }
+.tournament-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.tournament { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 4px; align-content: start; overflow-wrap: anywhere; }
+.tournament a, .scout-result a { display: inline-block; padding: 6px 0; }
+.tournament .actions, .scout-result .actions { align-items: center; }
+.badge { padding: 6px 12px; border-radius: var(--radius); background: #FFEB9C; color: #1b2421; font-size: .9rem; }
+.scout-result { display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.back { justify-self: start; padding-inline: 0; }
+.table-scroll { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+.scout-result table { width: 100%; min-width: 980px; border-collapse: collapse; font-size: .95rem; overflow-wrap: normal; }
+.scout-result th, .scout-result td { padding: 8px 10px; text-align: left; vertical-align: middle; border-bottom: 1px solid var(--line); }
+.scout-result th { color: var(--soft); font-size: .85rem; }
+.scout-result td .status-select { white-space: nowrap; }
 
 .tabs, .sides { display: grid; gap: 6px; margin-bottom: 8px; }
 .tabs { grid-template-columns: repeat(4, 1fr); }
@@ -150,6 +170,9 @@ span.status-select { display: inline-block; width: auto; padding: 6px 12px; bord
   .sides { max-width: 420px; }
   .search { max-width: 620px; }
   .filters { grid-template-columns: 200px 110px 110px 200px auto; justify-content: start; }
+  .tournament-filters { grid-template-columns: 240px 160px 180px 180px 210px auto; }
+  .tournament-filters .wide { grid-column: auto; }
+  .tournament-list { grid-template-columns: 1fr 1fr; }
 }
 @media (min-width: 700px) and (max-width: 1099px) { .list { grid-template-columns: 1fr 1fr; align-items: start; } }
 
@@ -245,7 +268,8 @@ dialog { width: min(440px, calc(100vw - 24px)); max-height: calc(100dvh - 24px);
 dialog.wide { width: min(640px, calc(100vw - 24px)); }
 dialog::backdrop { background: #0008; }
 dialog > h2 { margin-bottom: 14px; }
-dialog > div { display: grid; gap: 14px; }
+dialog > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+dialog input[type="file"] { width: 100%; }
 .player-form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .player-form label:not(.check) { display: grid; gap: 4px; align-content: start; }
 .player-form input:not([type="checkbox"]), .player-form select, .player-form textarea { width: 100%; }

@@ -111,6 +111,8 @@
           <button type="button" data-action="import" class="owner">Import CSV</button>
           <button type="button" data-action="export" class="owner">Export CSV</button>
           <button type="button" data-action="utr" class="owner">Export for UTR lookup</button>
+          <button type="button" data-action="tournaments" class="owner">Import tournaments or scout</button>
+          <button type="button" data-action="weekly" class="owner">Weekly tournament update</button>
           <button type="button" data-action="people" class="owner">People</button>
           <button type="button" data-action="history" class="owner">History</button>
           <button type="button" data-action="password">Change password</button>
@@ -130,11 +132,28 @@
     <main id="page-home" class="home" hidden>
       <p class="muted">Welcome</p>
       <h2 id="home-name"></h2>
+      <section id="week" class="week" aria-label="This week's tournaments"></section>
     </main>
 
     <main id="page-tournaments" class="page" hidden>
-      <h2>Tournaments</h2>
-      <p class="muted">Nothing here yet.</p>
+      <div id="tournament-lists">
+        <div id="sources" class="sides" role="group" aria-label="USTA or ITF">
+          <button type="button" data-source="USTA" aria-pressed="true">USTA<span class="n"></span></button>
+          <button type="button" data-source="ITF" aria-pressed="false">ITF<span class="n"></span></button>
+        </div>
+        <form id="filter-form" class="filters tournament-filters">
+          <label class="wide">Find <input id="tournament-search" type="search" placeholder="Name or city" autocomplete="off" spellcheck="false"></label>
+          <label>Level <select id="tournament-level"></select></label>
+          <label><span id="place-label">State</span> <select id="tournament-place"></select></label>
+          <label>Month <select id="tournament-month"></select></label>
+          <label>Show <select id="tournament-scout"></select></label>
+          <button type="button" id="tournament-clear">Clear</button>
+        </form>
+        <h2 id="tournament-count" class="count" aria-live="polite"></h2>
+        <p id="tournament-checked" class="muted"></p>
+        <ul id="tournament-list" class="tournament-list"></ul>
+      </div>
+      <div id="scout-result" class="scout-result" hidden></div>
     </main>
 
     <main id="page-players" hidden>

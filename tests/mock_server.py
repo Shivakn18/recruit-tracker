@@ -76,8 +76,13 @@ COLUMNS = {
                ("version", "created_at", "updated_at", "updated_by"),
     "members": ("user_id", "display_name", "role", "active", "created_at", "approved_at"),
     "audit_log": ("id", "at", "actor", "action", "player_id", "before", "after"),
+    "tournaments": ("id", "source", "source_id", "name", "level", "starts", "ends", "city", "region", "country", "surface", "url", "draws",
+                    "scout", "requested_at", "requested_by", "scouted_at", "scouted_count", "checked_at", "updated_at"),
+    "scouted_players": ("tournament_id", "draw", "position", "player_id", "name", "country", "home", "utr", "class_year", "class_note",
+                        "committed", "college", "instagram", "outcome", "changes"),
 }
-KINDS = {"id": "uuid", "user_id": "uuid", "updated_by": "uuid", "actor": "uuid",
+LISTED = COLUMNS["tournaments"][1:13]      # what an import of tournaments brings
+KINDS = {"checked_at": "time", "tournament_id": "uuid", "requested_by": "uuid", "requested_at": "time", "scouted_at": "time", "position": "number", "scouted_count": "number", "id": "uuid", "user_id": "uuid", "updated_by": "uuid", "actor": "uuid",
          "player_id": "uuid", "utr": "number", "class_year": "number",
          "version": "number", "committed": "bool", "active": "bool",
          "created_at": "time", "updated_at": "time", "at": "time", "approved_at": "time"}
@@ -157,6 +162,19 @@ def b64url(raw):
 
 # ------------------------------------------------------------- invented data --
 
+def invented_tournaments():
+    day = lambda n: (datetime.now(timezone.utc) + timedelta(days=n)).date().isoformat()
+    usta = lambda n, name, level, start, length, city, state, draws: {
+        "source": "USTA", "source_id": f"practice-{n}", "name": name, "level": level, "starts": day(start), "ends": day(start + length), "city": city,
+        "region": state, "country": "USA", "surface": "Hard", "url": f"https://playtennis.usta.com/practice/{n}", "draws": draws}
+    return [usta(1, "Practice Winter Nationals", "Level 1", 5, 6, "Testville", "FL", ["18s", "16s"]),
+            usta(2, "Practice Open Girls 16s", "Level 2", 30, 2, "Mocktown", "TX", ["16s"]),
+            usta(3, "Practice Closed Boys 14s", "Level 3 Closed", 40, 2, "Mocktown", "TX", []),
+            usta(4, "Practice Autumn Open", "Level 3 Open", -60, 2, "Testville", "FL", ["18s"]),
+            {"source": "ITF", "source_id": "J-PRACTICE-1", "name": "J60 Practice City", "level": "J60", "starts": day(12), "ends": day(17), "city": "Practice City",
+             "region": "Spain", "country": "ESP", "surface": "Clay", "url": "https://www.world.tennis/en/practice/1/", "draws": ["18s"]}]
+
+
 def invented_players():
     """About 1,200 players, repeatable, none real, some in every tab and side."""
     rng = random.Random(8913)
@@ -208,6 +226,10 @@ def invented_players():
     return players
 
 
+class Undo(Exception):
+    """Ends all_or_nothing with an answer but without any change."""
+
+
 class Store:
     """All state. Every request holds `lock` for its whole duration."""
 
@@ -233,6 +255,9 @@ class Store:
             if role:
                 self.members[uid] = {"user_id": uid, "display_name": name, "role": role, "active": active,
                                      "created_at": stamp(), "approved_at": stamp() if secret else None}
+        self.tournaments, self.scouted, self.update_key = {}, [], None
+        for row in invented_tournaments():
+            self.add_tournament(row)
         self.coach_links = {}
         for token, name, role, active in LINKS:
             self.add_link(name, role, token, active)
@@ -343,6 +368,11 @@ class Store:
     def log(self, actor, action, player_id=None, before=None, after=None):
         self.audit.append({"id": len(self.audit) + 1, "at": stamp(), "actor": actor, "action": action,
                            "player_id": player_id, "before": before and dict(before), "after": after and dict(after)})
+
+    def add_tournament(self, row):
+        key = str(uuid.uuid4())
+        self.tournaments[key] = {**dict.fromkeys(COLUMNS["tournaments"]), "draws": [], **row, "id": key,
+                                 "scouted_count": 0, "checked_at": stamp(), "updated_at": stamp()}
 
     def find(self, key, country):
         return next((p for p in self.players.values()
@@ -835,10 +865,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.rpc(store, route[4:], uid, role)
         if route not in COLUMNS:
             raise data_error(404, "PGRST205", f"Could not find the table 'public.{route}' in the schema cache")
-        if self.anon and (route != "players" or self.command == "DELETE"):
+        if self.anon and (route not in ("players", "tournaments", "scouted_players") or self.command == "DELETE"):
             raise self.refused(f"permission denied for table {route}")
         if self.command in ("GET", "HEAD"):
-            rows = {"players": store.players.values(), "members": store.members.values(), "audit_log": store.audit}[route]
+            rows = {"players": store.players.values(), "members": store.members.values(), "audit_log": store.audit,
+                    "tournaments": store.tournaments.values(), "scouted_players": store.scouted}[route]
             allowed = role == "owner" if route == "audit_log" else role in ROLES
             return self.select(route, list(rows) if allowed else [])
         if route != "players":
@@ -868,6 +899,7 @@ class Handler(BaseHTTPRequestHandler):
             changed = apply_filters(store.players.values(), filters) if role == "owner" else []
             for row in changed:
                 del store.players[row["id"]]
+                store.scouted = [s for s in store.scouted if s["player_id"] != row["id"]]
                 store.log(uid, "delete", row["id"], row)
         else:
             raise ApiError(405, {"message": "Method not allowed"})
@@ -895,10 +927,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def all_or_nothing(self, store, work):
         players, audit = dict(store.players), list(store.audit)
+        tournaments, scouted = {k: dict(t) for k, t in store.tournaments.items()}, list(store.scouted)
         try:
             return work()
-        except ApiError:
-            store.players, store.audit = players, audit
+        except (ApiError, Undo) as stop:
+            store.players, store.audit, store.tournaments, store.scouted = players, audit, tournaments, scouted
+            if isinstance(stop, Undo):
+                return stop.args[0]
             raise
 
     def select(self, table, rows):
@@ -927,7 +962,8 @@ class Handler(BaseHTTPRequestHandler):
                    [("Content-Range", f"{span}/{total if counted else '*'}")])
 
     def rpc(self, store, name, uid, role):
-        signatures = {"import_players": {"rows"}, "add_member": {"member_email", "member_name", "member_role"},
+        signatures = {"import_players": {"rows"}, "import_tournaments": {"rows"}, "refresh_tournaments": {"rows"}, "set_update_key": {"wanted"}, "request_scout": {"tournament", "wanted"},
+                      "import_scout": {"tournament", "rows", "preview"}, "add_member": {"member_email", "member_name", "member_role"},
                       "set_member": {"member_id", "member_role", "member_active"}, "list_members_setup": set(),
                       "open_coach_link": set(), "people_names": set(), "list_coach_links": set(),
                       "create_coach_link": {"link_name", "link_role"}, "replace_coach_link": {"link_id"},
@@ -947,6 +983,20 @@ class Handler(BaseHTTPRequestHandler):
             everyone = [(m["user_id"], m["display_name"]) for m in store.members.values()] + \
                        [(k["id"], k["display_name"]) for k in store.coach_links.values()]
             return self.reply(200, [{"id": i, "display_name": n} for i, n in everyone] if role else [])
+        if name == "refresh_tournaments":
+            sent = self.headers.get("x-update-key", "")
+            if not self.anon or not store.update_key or token_hash(sent) != store.update_key:
+                raise self.refused("This update key does not work.")
+            before = sum(t["starts"] > stamp()[:10] for t in store.tournaments.values())
+
+            def refresh():
+                counts = self.import_tournaments(store, body["rows"])
+                if counts["removed"] > max(10, before // 5):
+                    raise bad(f"Nothing was changed: this list would take out {counts['removed']} of {before} upcoming tournaments.")
+                return counts
+            return self.reply(200, self.all_or_nothing(store, refresh))
+        if name == "request_scout":
+            return self.request_scout(store, uid, role, body)
         if self.anon:
             raise self.refused(f"permission denied for function {name}")
         if role != "owner":
@@ -957,6 +1007,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.coach_link_rpc(store, name, uid, body)
         if name == "import_players":
             return self.reply(200, self.import_players(store, uid, body["rows"]))
+        if name == "set_update_key":
+            token = secrets.token_hex(32) if body["wanted"] else None
+            store.update_key = token and token_hash(token)
+            return self.reply(200, token)
+        if name == "import_tournaments":
+            return self.reply(200, self.all_or_nothing(store, lambda: self.import_tournaments(store, body["rows"])))
+        if name == "import_scout":
+            return self.reply(200, self.all_or_nothing(store, lambda: self.import_scout(store, uid, body)))
         if name == "list_members_setup":
             return self.reply(200, [{"user_id": uid, "has_authenticator": store.has_authenticator(uid),
                                      "needs_approval": m["active"] and store.has_authenticator(uid)
@@ -1064,6 +1122,104 @@ class Handler(BaseHTTPRequestHandler):
                 counts["skipped"] += len(clashed)
                 break
             edited = clashed
+        return counts
+
+    def request_scout(self, store, uid, role, body):
+        if role not in ("owner", "editor"):
+            raise data_error(401 if self.anon else 403, "42501", "You are not allowed to ask for a scout.")
+        t = store.tournaments.get(body["tournament"])
+        if not t:
+            raise bad("This tournament is no longer in the list.")
+        if body["wanted"] and not t["draws"]:
+            raise bad("This tournament has no girls' 18s or 16s.")
+        if body["wanted"] and t["scout"] != "requested":
+            t.update(scout="requested", requested_at=stamp(), requested_by=uid, updated_at=stamp())
+        elif body["wanted"] is False and t["scout"] == "requested":
+            t.update(scout="done" if t["scouted_count"] else None, requested_at=None, requested_by=None, updated_at=stamp())
+        self.reply(204)
+
+    def import_tournaments(self, store, rows):
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 2000:
+            raise bad("The import must be a list of 1 to 2,000 tournaments.")
+        counts = {"inserted": 0, "updated": 0, "removed": 0, "unchanged": 0}
+        known = {(t["source"], t["source_id"]): t for t in store.tournaments.values()}
+        for row in rows:
+            if not re.fullmatch(r"https://(playtennis\.usta\.com|www\.world\.tennis)/[!-~]+", str(row.get("url"))) or not row.get("name"):
+                raise data_error(400, "23514", 'new row for relation "tournaments" violates check constraint')
+            row = {c: row.get(c) for c in LISTED}
+            old = known.get((row["source"], row["source_id"]))
+            if not old:
+                store.add_tournament(row)
+                counts["inserted"] += 1
+            elif any(old[c] != v for c, v in row.items()):
+                old.update(row, updated_at=stamp())
+                counts["updated"] += 1
+            else:
+                counts["unchanged"] += 1
+            (old or list(store.tournaments.values())[-1])["checked_at"] = stamp()
+        listed = {(r["source"], r["source_id"]) for r in rows}
+        for key, t in list(store.tournaments.items()):
+            starts = [r["starts"] for r in rows if r["source"] == t["source"]]
+            if starts and min(starts) <= t["starts"] <= max(starts) and t["starts"] > stamp()[:10] and not t["scout"] \
+                    and not t["scouted_count"] and (t["source"], t["source_id"]) not in listed:
+                del store.tournaments[key]
+                counts["removed"] += 1
+        return counts
+
+    def import_scout(self, store, uid, body):
+        t, items = store.tournaments.get(body["tournament"]), body["rows"]
+        if not isinstance(items, list) or len(items) > 1000:
+            raise bad("The scout must be a list of at most 1,000 players.")
+        if not t:
+            raise bad("This tournament is not in the list.")
+        earlier = {s["player_id"]: s for s in store.scouted if s["tournament_id"] == t["id"]} if t["scout"] == "done" else {}
+        seen, listed, elsewhere, place = {k: (s["outcome"], s["changes"]) for k, s in earlier.items()}, set(), [], {"18s": 0, "16s": 0}
+        if items:
+            store.scouted = [s for s in store.scouted if s["tournament_id"] != t["id"]]
+        for number, item in enumerate(items, 1):
+            draw, home = item.get("draw"), item.get("home")
+            if draw not in t["draws"]:
+                raise bad(f"Row {number}: this tournament has no such draw.")
+            if set(item) & {"status", "notes", "age_group"}:
+                raise bad(f"Row {number}: unknown column.")
+            row = import_row({k: v for k, v in item.items() if k not in ("draw", "home")}, number)
+            key = name_key(row["name"])
+            old = store.find(key, row["country"])
+            if not old and (t["source"] == "USTA" or not row["country"]):
+                named = [p for p in store.players.values() if p["name_key"] == key]
+                if len(named) == 1 and (not named[0]["class_year"] or not row["class_year"] or named[0]["class_year"] == row["class_year"]):
+                    old = named[0]
+                    elsewhere.append(number)
+            changes = {}
+            if not old:
+                new = store.save(uid, {**row, "age_group": "U18"})
+                outcome = "new"
+            else:
+                want = {"committed": old["committed"] or row["committed"], "age_group": old["age_group"] or "U18"}
+                want.update({c: row[c] for c in ("utr", "class_year") if row[c] is not None})
+                want.update({c: row[c] for c in ("class_note", "instagram") if not old[c] and row[c]})
+                if row["committed"] and row["college"]:
+                    want["college"] = row["college"]
+                want = {c: v for c, v in want.items() if old[c] != v}
+                new = store.save(uid, want, old) if want else old
+                changes = {c: [old[c], v] for c, v in want.items() if c not in ("age_group", "class_note")}
+                outcome = "updated" if changes else "same"
+            if new["id"] in seen:
+                was, before = seen[new["id"]]
+                changes = {c: [(before.get(c) or changes.get(c))[0], (changes.get(c) or before.get(c))[1]] for c in {*before, *changes}}
+                outcome = "new" if was == "new" else "updated" if changes else "same"
+            seen[new["id"]] = (outcome, changes)
+            listed.add(new["id"])
+            place[draw] += 1
+            store.scouted.append({"tournament_id": t["id"], "draw": draw, "position": place[draw], "player_id": new["id"], "home": home,
+                                  "outcome": outcome, "changes": changes, "class_note": row["class_note"] or new["class_note"],
+                                  **{c: new[c] for c in ("name", "country", "utr", "class_year", "committed", "college", "instagram")}})
+        count = lambda wanted: sum(seen[k][0] == wanted for k in listed)
+        counts = {"players": len(listed), "inserted": count("new"), "updated": count("updated"), "unchanged": count("same"), "other_country": elsewhere}
+        t.update(scouted_count=len(listed) if items else t["scouted_count"], scout="done" if items or t["scouted_count"] else "no list",
+                 scouted_at=stamp(), updated_at=stamp())
+        if body["preview"] is not False:
+            raise Undo(counts)
         return counts
 
     def import_players(self, store, uid, items):

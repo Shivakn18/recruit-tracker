@@ -68,7 +68,7 @@ Headers: `apikey`, `Authorization: Bearer <token>`.
 - RPC: `POST /rest/v1/rpc/<name>`.
 
 ## Website
-Menu bar: `Home` `Class lists` `Spreadsheet` `Tournaments`. A new visit starts at Home, which shows only the name of the coach (login or coach link). A reload stays on the page; the Back button goes to the page before. Pages are kept in the browser history without changing the address, because a coach link lives there. Tournaments is empty for now.
+Menu bar: `Home` `Class lists` `Spreadsheet` `Tournaments`. A new visit starts at Home, which shows the name of the coach (login or coach link) and this week's tournaments with girls' 18s or 16s, Monday to Sunday by the date of the device; in an empty week, the next week that has any. A reload stays on the page; the Back button goes to the page before. Pages are kept in the browser history without changing the address, because a coach link lives there.
 Tabs: `2026` `2027` `2028` `2029` `2030+` `Committed` `Older` `Needs check`, with counts. Each player is in exactly one: committed -> Committed; no class_year -> Needs check; <2026 -> Older; >2029 -> 2030+; else its year.
 Inside EVERY tab: International / American buttons with counts (American = country USA). Remember tab and side for the visit.
 Tools: name search (accent-insensitive), status filter, UTR min/max, sort by UTR or name. Search has an "All tabs" option.
@@ -115,3 +115,13 @@ Coaches use a personal private link with no login. Whoever holds a link has that
 2. **Limits for coach links.** One statement by a link may change at most 1 player, and a link may make at most 300 player changes (adds + edits) in any 60 minutes; above that: SQLSTATE `P0001`, message `This link has made too many changes. Try again later or tell the owner.` Logins are not limited.
 3. **Undo.** Owner-only `undo_link_changes(link_id uuid, since timestamptz) returns jsonb {restored, removed, skipped}`. Atomic. Players the link added since then are removed, and players it edited go back to their values before its first edit since then. A player that someone else changed after the link's last change is left alone and counted in `skipped`. It is audited as the owner's change. The link must be switched off first.
 4. Site: People > a link's row > "Undo changes" (only while it is off), asking for a start date and time and a confirm, then showing the three counts. A login that `needs_approval` shows "New phone: approve" with the same confirm as Turn on access.
+
+## Amendment 9: Tournaments
+
+- `tournaments` holds the USTA (junior Level 1, 2, 3 Open and Closed) and ITF junior calendars, `scouted_players` what a scout found, as it was that day. Everybody who may read players may read both; nobody writes them directly.
+- `request_scout(tournament, wanted)`: owner, editor and "can edit" links. It only sets a mark (`scout`: null, `requested`, `done`, `no list`). The website itself never looks anything up; Claude does that on the owner's computer.
+- `import_tournaments(rows)`: owner. Adds and refreshes. Upcoming tournaments missing from the file are removed, unless scouting has begun. Links may only point to playtennis.usta.com and www.world.tennis.
+- `import_scout(tournament, rows, preview)`: owner. A preview works everything out and undoes it. Replaces UTR and class year, adds a commitment (never removes one) and its college, fills an empty class note, Instagram and age group; never touches status or notes. USTA lists have no nationality, so there a single player with the same name and no different class year counts as the same girl; the preview names those. An empty list marks "entry list not out".
+- Menu > Import tournaments or scout reads the JSON files `{"kind": "tournaments" | "scout", ...}` that Claude makes. Such files hold player data: never in this project.
+- Results can be exported as CSV by everyone who can see them, also with a view-only link (owner's decision).
+- Weekly update without a login: `set_update_key(wanted)` (owner) makes one key, of which only the hash is kept in `private.update_key`. `refresh_tournaments(rows)` accepts it in the `x-update-key` header and does the same as `import_tournaments`, but refuses a list that would remove more than 10 and more than a fifth of the upcoming tournaments. The key gives no access to players. The page shows when each list was last checked.

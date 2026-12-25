@@ -342,7 +342,7 @@ from unnest(array['editor', 'viewer', 'stranger', 'former', 'owner aal1', 'owner
 select test.fails('cannot call ' || split_part(f, '(', 1), a, 'select public.' || f, '42501', 'Only an owner%')
 from unnest(array['editor', 'viewer', 'stranger', 'former', 'owner aal1', 'owner noaal', 'owner oldclaim', 'owner downgraded',
        'owner nullaal', 'owner revoked', 'owner othersession', 'owner nosession', 'owner garbage', 'owner objsession']) as a,
-     unnest(array[$q$import_players('[]')$q$, 'list_members_setup()', $q$add_member('newcomer@example.com', 'New', 'owner')$q$,
+     unnest(array[$q$import_players('[]')$q$, $q$import_tournaments('[]')$q$, 'set_update_key(true)', $q$import_scout(gen_random_uuid(), '[]', false)$q$, 'list_members_setup()', $q$add_member('newcomer@example.com', 'New', 'owner')$q$,
                   $q$set_member('00000000-0000-4000-8000-000000000002', 'owner', true)$q$]) as f;
 
 -- The secret key: no privilege on anything. (Without a login: see coach links.)
@@ -352,6 +352,7 @@ from unnest(array['service']) as a,
                   'select * from public.people_names()', 'select * from public.list_coach_links()', 'select * from public.members', 'select * from public.audit_log',
                   $q$insert into public.players (name) values ('Not Allowed')$q$, $q$update public.players set notes = 'x'$q$,
                   'delete from public.players', 'delete from public.audit_log', $q$select public.import_players('[]')$q$, 'select * from public.list_members_setup()',
+                  'select * from public.tournaments', 'select * from public.scouted_players', $q$select public.request_scout(gen_random_uuid(), true)$q$,
                   $q$select public.add_member('newcomer@example.com', 'New', 'owner')$q$,
                   $q$select public.set_member('00000000-0000-4000-8000-000000000002', 'owner', true)$q$,
                   $q$select private.has_role(array['owner'])$q$]) as s;
@@ -523,6 +524,7 @@ from unnest(array['anon', 'anon +canedit', 'anon +viewonly']) as a, unnest(array
                   'select * from private.link_changes', 'delete from private.link_changes', 'select public.undo_link_changes(gen_random_uuid(), now())',
                   'select * from auth.users', 'select * from auth.sessions', 'select * from auth.mfa_factors',
                   $q$select public.import_players('[]')$q$, 'select * from public.list_members_setup()', 'select * from public.list_coach_links()',
+                  $q$select public.import_tournaments('[]')$q$, 'select public.set_update_key(true)', 'select * from private.update_key', $q$select private.save_tournaments('[]')$q$, $q$select public.import_scout(gen_random_uuid(), '[]', true)$q$,
                   $q$select public.add_member('newcomer@example.com', 'New', 'owner')$q$,
                   $q$select public.set_member('00000000-0000-4000-8000-000000000002', 'owner', true)$q$,
                   $q$select public.create_coach_link('New', 'editor')$q$, 'select public.replace_coach_link(gen_random_uuid())',
@@ -748,6 +750,117 @@ select test.value('estimated counts tell nothing: ' || a, 'anon', format('select
 from (values ('name_key < ''bulk 1''', 'name_key < ''zz'''), ('status = ''Not texted''', 'status = ''Wrong'''), ('utr > 4', 'utr > 6')) as f(a, b);
 select test.rows('deletes players', 'owner', $q$ delete from public.players where name like 'Bulk %' $q$, 2000);
 
+-- --------------------------------------------------- tournaments and scouts ----
+create function test.tournament(key text, more jsonb default '{}') returns jsonb language sql as $$
+  select jsonb_build_object('source', 'USTA', 'source_id', key, 'name', 'Open ' || key, 'level', 'Level 1', 'starts', current_date + 10, 'ends', current_date + 12,
+    'city', 'Testville', 'region', 'FL', 'country', 'USA', 'url', 'https://playtennis.usta.com/x/' || key, 'draws', '["18s", "16s"]'::jsonb) || more $$;
+create function test.t(key text) returns uuid language sql security definer as $$ select id from public.tournaments where source_id = key $$;
+grant execute on function test.t(text), test.tournament(text, jsonb) to public;
+
+update private.coach_links set role = 'editor', active = true where id = (select id from test.people where who = 'link:canedit');
+select test.value('imports tournaments', 'owner', $q$ select public.import_tournaments(jsonb_build_array(test.tournament('a'), test.tournament('b'),
+  test.tournament('c', jsonb_build_object('starts', current_date + 20, 'ends', current_date + 20)), test.tournament('boys', '{"draws": []}'),
+  test.tournament('i', '{"source": "ITF", "country": "ESP", "region": "Spain", "draws": ["18s"], "url": "https://www.world.tennis/en/t/i/"}'))) $q$,
+  '{"removed": 0, "updated": 0, "inserted": 5, "unchanged": 0}');
+select test.rows('reads tournaments', a, 'select * from public.tournaments', 5) from unnest(array['owner', 'editor', 'viewer', 'anon +viewonly', 'anon +canedit']) as a;
+select test.rows('sees no ' || t, a, 'select * from public.' || t, 0)
+from unnest(array['anon', 'stranger', 'owner aal1', 'editor revoked', 'stranger +canedit']) as a, unnest(array['tournaments', 'scouted_players']) as t;
+select test.fails(s, a, s, '42501', 'permission denied%')
+from unnest(array['owner', 'editor', 'anon +canedit']) as a, unnest(array['delete from public.tournaments', $q$update public.tournaments set scout = 'done'$q$,
+  'delete from public.scouted_players', $q$update public.scouted_players set utr = 1$q$, 'insert into public.tournaments (source) values (''ITF'')']) as s;
+select test.fails('rejects ' || l, 'owner', format('select public.import_tournaments(jsonb_build_array(test.tournament(''z'', %L)))', m), e)
+from (values ('a script link', '{"url": "javascript:alert(1)"}', '23514'), ('another site', '{"url": "https://example.com/"}', '23514'),
+  ('a lookalike site', '{"url": "https://playtennis.usta.com.example.com/x"}', '23514'), ('an unknown draw', '{"draws": ["14s"]}', '23514'),
+  ('an unknown source', '{"source": "UTR"}', '23514'), ('no name', '{"name": null}', '23502'), ('an end before the start', '{"ends": "2001-01-01"}', '23514')) as x(l, m, e);
+select test.fails('rejects ' || q, 'owner', format('select public.import_tournaments(%s)', q), '22023') from unnest(array['null', '''[]''', '''{}''']) as q;
+
+select test.fails('cannot ask for a scout', a, $q$ select public.request_scout(test.t('a'), true) $q$, '42501', '%not allowed%')
+from unnest(array['anon', 'anon +viewonly', 'viewer', 'stranger', 'owner aal1', 'editor revoked', 'viewer +canedit', 'stranger +canedit']) as a;
+select test.rows('asks for a scout', a, format('select public.request_scout(test.t(%L), true)', k), 1) from (values ('editor', 'a'), ('anon +canedit', 'b'), ('owner', 'i')) as x(a, k);
+select test.value('who asked', 'viewer', $q$ select string_agg(source_id || right(requested_by::text, 1) || scout, ' ' order by source_id) from public.tournaments where source_id in ('a', 'i') $q$, 'a2requested i1requested');
+select test.value('a coach link asked', 'owner', $q$ select requested_by from public.tournaments where source_id = 'b' $q$, id::text) from test.people where who = 'link:canedit';
+select test.rows('asks again: nothing changes', 'owner', $q$ select public.request_scout(test.t('a'), true) $q$, 1);
+select test.value('the first one stays', 'owner', $q$ select right(requested_by::text, 1) from public.tournaments where source_id = 'a' $q$, '2');
+select test.fails('no scout without girls', 'editor', $q$ select public.request_scout(test.t('boys'), true) $q$, '22023', '%no girls%');
+select test.fails('no scout for an unknown tournament', 'editor', 'select public.request_scout(gen_random_uuid(), true)', '22023', '%no longer%');
+select test.rows('takes it back', 'editor', $q$ select public.request_scout(test.t('b'), false) $q$, 1);
+select test.value('taken back', 'owner', $q$ select scout is null and requested_by is null from public.tournaments where source_id = 'b' $q$, 'true');
+select test.value('refresh: b and c called off, a is being scouted, ITF left alone', 'owner',
+  $q$ select public.import_tournaments(jsonb_build_array(test.tournament('boys', '{"draws": []}'), test.tournament('d', jsonb_build_object('name', 'New', 'starts', current_date + 30, 'ends', current_date + 30)))) $q$,
+  '{"removed": 2, "updated": 0, "inserted": 1, "unchanged": 1}');
+select test.value('refresh keeps the request', 'owner', $q$ select public.import_tournaments(jsonb_build_array(test.tournament('a', '{"name": "Renamed"}'))) $q$, '{"removed": 1, "updated": 1, "inserted": 0, "unchanged": 0}');
+select test.value('request is still there', 'owner', $q$ select name || scout from public.tournaments where source_id = 'a' $q$, 'Renamedrequested');
+
+-- The key of the weekly update.
+do $$
+declare got text;
+begin
+  perform test.become('owner');
+  got := public.set_update_key(true);
+  perform test.done();
+  insert into test.headers values ('weekly', jsonb_build_object('x-update-key', got)::text, got),
+    ('badkey', jsonb_build_object('x-update-key', repeat('a', 64))::text, repeat('a', 64)), ('keyaslink', jsonb_build_object('x-coach-link', got)::text, got),
+    ('linkaskey', (select jsonb_build_object('x-update-key', token)::text from test.headers where name = 'canedit'), repeat('b', 64));
+end $$;
+select test.value('weekly update refreshes', 'anon +weekly', $q$ select public.refresh_tournaments(jsonb_build_array(test.tournament('a', '{"name": "Renamed"}'), test.tournament('w'))) $q$, '{"removed": 0, "updated": 0, "inserted": 1, "unchanged": 1}');
+select test.value('checked_at moves, updated_at does not', 'owner', $q$ select checked_at > updated_at from public.tournaments where source_id = 'a' $q$, 'true');
+select test.fails('no weekly update', a, $q$ select public.refresh_tournaments(jsonb_build_array(test.tournament('q'))) $q$, '42501', '%')
+from unnest(array['anon', 'anon +canedit', 'anon +badkey', 'anon +keyaslink', 'anon +linkaskey', 'owner', 'editor', 'service +weekly']) as a;
+select test.rows('the update key sees no ' || t, 'anon +weekly', 'select * from public.' || t, 0) from unnest(array['players', 'tournaments', 'scouted_players']) as t;
+select test.fails('the update key cannot ask for a scout', 'anon +weekly', $q$ select public.request_scout(test.t('a'), true) $q$, '42501');
+select test.fails('the update key cannot add players', 'anon +weekly', $q$ insert into public.players (name) values ('Not Allowed') $q$, '42501');
+select test.rows('many tournaments', 'owner', $q$ select public.import_tournaments((select jsonb_agg(test.tournament('m' || n)) from generate_series(1, 30) n) || test.tournament('a', '{"name": "Renamed"}')) $q$, 1);
+select test.fails('a broken list is refused', 'anon +weekly', $q$ select public.refresh_tournaments(jsonb_build_array(test.tournament('m1'), test.tournament('m2'))) $q$, '22023', 'Nothing was changed%');
+select test.value('and nothing is gone', 'owner', $q$ select count(*) from public.tournaments where source_id like 'm%' $q$, '30');
+select test.value('turns the update off', 'owner', 'select public.set_update_key(false) is null', 'true');
+select test.fails('the key is dead', 'anon +weekly', $q$ select public.refresh_tournaments(jsonb_build_array(test.tournament('a'))) $q$, '42501', '%does not work%');
+
+insert into public.players (name, country, utr, class_year, status, notes, committed, college) values
+  ('Scout Known', 'USA', 8, 2027, 'Texted', 'my note', false, null), ('Scout Abroad', 'ESP', 9, 2028, 'Not texted', '', false, null),
+  ('Scout Marked', 'USA', 9, 2028, 'Wrong', '', true, 'By Hand'), ('Scout Twin', 'ESP', 9, 2026, 'Not texted', '', false, null);
+create table test.scout as select $q$[
+  {"draw": "18s", "name": "Scout  Known", "country": "USA", "home": "Tampa, FL", "utr": "9.127", "class_year": 2028, "committed": true, "college": "Test State"},
+  {"draw": "18s", "name": "Scout Fresh", "country": "USA", "utr": 7.5, "class_year": 2029, "instagram": "fresh.one"},
+  {"draw": "18s", "name": "Scout Abroad", "country": "USA", "utr": 9, "class_year": 2028},
+  {"draw": "16s", "name": "Scout Marked", "country": "USA", "utr": 9, "class_year": 2028, "committed": false},
+  {"draw": "16s", "name": "Scout Twin", "country": "USA", "class_year": 2030, "class_note": "CHECK"},
+  {"draw": "16s", "name": "Scout Fresh", "country": "USA"}]$q$::text as rows;
+grant select on test.scout to public;
+select test.value('preview', 'owner', $q$ select public.import_scout(test.t('a'), rows::jsonb, true) from test.scout $q$, '{"players": 5, "updated": 1, "inserted": 2, "unchanged": 2, "other_country": [3]}');
+select test.value('preview changed nothing', 'owner', $q$ select concat_ws('|', (select count(*) from public.players where name like 'Scout%'), (select count(*) from public.scouted_players),
+  (select utr from public.players where name = 'Scout Known'), (select scout from public.tournaments where source_id = 'a')) $q$, '4|0|8.00|requested');
+select test.value('no preview flag counts as preview', 'owner', $q$ select public.import_scout(test.t('a'), rows::jsonb, null) ->> 'players' from test.scout $q$, '5');
+select test.rows('and saves nothing either', 'owner', 'select * from public.scouted_players', 0);
+select test.value('scout', 'owner', $q$ select public.import_scout(test.t('a'), rows::jsonb, false) from test.scout $q$, '{"players": 5, "updated": 1, "inserted": 2, "unchanged": 2, "other_country": [3]}');
+select test.value('players after the scout: status, notes and the mark by hand stay', 'viewer',
+  $q$ select string_agg(concat_ws('/', name, country, utr, class_year, status, notes, committed, college, instagram, age_group, version), ' ' order by name, country) from public.players where name like 'Scout%' $q$,
+  'Scout Abroad/ESP/9.00/2028/Not texted//f/U18/2 Scout Fresh/USA/7.50/2029/Not texted//f/fresh.one/U18/1 Scout Known/USA/9.13/2028/Texted/my note/t/Test State/U18/2 Scout Marked/USA/9.00/2028/Wrong//t/By Hand/U18/2 Scout Twin/ESP/9.00/2026/Not texted//f/1 Scout Twin/USA/2030/Not texted//f/U18/1');
+select test.value('results page', a, $q$ select string_agg(concat_ws('/', draw, position, name, outcome, changes), ' ' order by draw, position) from public.scouted_players $q$,
+  '16s/1/Scout Marked/same/{} 16s/2/Scout Twin/new/{} 16s/3/Scout Fresh/new/{} 18s/1/Scout Known/updated/{"utr": [8.00, 9.13], "college": [null, "Test State"], "committed": [false, true], "class_year": [2027, 2028]} 18s/2/Scout Fresh/new/{} 18s/3/Scout Abroad/same/{}')
+from unnest(array['viewer', 'anon +viewonly']) as a;
+select test.value('tournament is done', 'viewer', $q$ select concat_ws('|', scout, scouted_count, scouted_at is not null) from public.tournaments where source_id = 'a' $q$, 'done|5|t');
+select test.value('the same scout again remembers what changed', 'owner', $q$ select public.import_scout(test.t('a'), jsonb_set(rows::jsonb, '{0,utr}', '9.5'), false) from test.scout $q$, '{"players": 5, "updated": 1, "inserted": 2, "unchanged": 2, "other_country": [3]}');
+select test.value('from the first value to the last', 'owner', $q$ select changes ->> 'utr' from public.scouted_players where name = 'Scout Known' $q$, '[8.00, 9.50]');
+select test.rows('a new scout is asked for', 'editor', $q$ select public.request_scout(test.t('a'), true) $q$, 1);
+select test.rows('and taken back', 'editor', $q$ select public.request_scout(test.t('a'), false) $q$, 1);
+select test.value('the old results stay', 'owner', $q$ select scout from public.tournaments where source_id = 'a' $q$, 'done');
+select test.rows('asked for again', 'editor', $q$ select public.request_scout(test.t('a'), true) $q$, 1);
+select test.value('a new scout starts afresh', 'owner', $q$ select public.import_scout(test.t('a'), '[{"draw": "18s", "name": "Scout Known", "country": "USA", "utr": 9.6}]', false) $q$, '{"players": 1, "updated": 1, "inserted": 0, "unchanged": 0, "other_country": []}');
+select test.value('only the new change', 'owner', $q$ select string_agg(changes::text, ' ') from public.scouted_players $q$, '{"utr": [9.50, 9.60]}');
+select test.value('no entry list yet', 'owner', $q$ select public.import_scout(test.t('i'), '[]', false) ->> 'players' $q$, '0');
+select test.value('is remembered', 'owner', $q$ select scout from public.tournaments where source_id = 'i' $q$, 'no list');
+select test.value('an empty list never clears results', 'owner', $q$ select public.import_scout(test.t('a'), '[]', false) ->> 'players' $q$, '0');
+select test.value('they are still there', 'owner', $q$ select concat(scout, scouted_count, (select count(*) from public.scouted_players)) from public.tournaments where source_id = 'a' $q$, 'done11');
+select test.fails('scout rejects ' || m, 'owner', format('select public.import_scout(test.t(''i''), %L, false)', '[{"draw": "18s", "name": "Good Row"}, ' || j || ']'), '22023', 'Row 2: ' || m)
+from (values ('%no such draw%', '{"draw": "16s", "name": "X"}'), ('%no such draw%', '{"name": "X"}'), ('%name is missing%', '{"draw": "18s"}'), ('%unknown column%', '{"draw": "18s", "name": "X", "status": "Texted"}'),
+  ('%unknown column%', '{"draw": "18s", "name": "X", "notes": "x"}'), ('%utr must%', '{"draw": "18s", "name": "X", "utr": 17}'), ('%class_year must%', '{"draw": "18s", "name": "X", "class_year": 28}'),
+  ('%country must%', '{"draw": "18s", "name": "X", "country": "us"}'), ('%committed must%', '{"draw": "18s", "name": "X", "committed": "maybe"}'), ('%valid handle%', '{"draw": "18s", "name": "X", "instagram": "a b"}'), ('%not a player%', '5')) as x(m, j);
+select test.fails('scout of an unknown tournament', 'owner', $q$ select public.import_scout(gen_random_uuid(), '[]', false) $q$, '22023', '%not in the list%');
+select test.fails('scout rejects ' || q, 'owner', format('select public.import_scout(test.t(''i''), %s, false)', q), '22023', '%list of at most%') from unnest(array['null', '''{}''']) as q;
+select test.rows('a deleted player', 'owner', $q$ delete from public.players where name = 'Scout Known' $q$, 1);
+select test.rows('leaves the results too', 'owner', 'select * from public.scouted_players', 0);
+delete from public.players where name like 'Scout%';
+
 -- ----------------------------------------------------------------- audit log ----
 select test.value('player history: actor, action, before and after', 'owner',
   $q$ select string_agg(concat_ws('/', a.action, right(a.actor::text, 1), a.before ->> 'version', a.after ->> 'version', a.after ->> 'status'), ' ' order by a.id)
@@ -771,12 +884,12 @@ select test.value('and that is logged', 'owner', $q$ select action || (before ->
 -- ------------------------------------------------------- the catalog itself ----
 select test.note('RLS is on: ' || relname, relrowsecurity
     and relforcerowsecurity = (select rolbypassrls from pg_roles where rolname = 'hosted_postgres'), 'enable/force')
-from pg_class where oid in ('public.players'::regclass, 'public.members'::regclass, 'public.audit_log'::regclass, 'private.coach_links'::regclass, 'private.link_changes'::regclass);
+from pg_class where oid in ('public.players'::regclass, 'public.members'::regclass, 'public.audit_log'::regclass, 'public.tournaments'::regclass, 'public.scouted_players'::regclass, 'private.update_key'::regclass, 'private.coach_links'::regclass, 'private.link_changes'::regclass);
 select test.note('no table or column privilege: ' || r || ' ' || c.relname || ' ' || p,
     not has_table_privilege(r, c.oid, p) and not (p <> 'DELETE' and p <> 'TRUNCATE' and p <> 'TRIGGER' and has_any_column_privilege(r, c.oid, p)), 'catalog')
 from unnest(array['anon', 'service_role']) as r, pg_class c,
      unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) as p
-where c.relnamespace in ('public'::regnamespace, 'private'::regnamespace) and c.relkind = 'r' and not (r = 'anon' and c.relname = 'players');
+where c.relnamespace in ('public'::regnamespace, 'private'::regnamespace) and c.relkind = 'r' and not (r = 'anon' and (c.relname = 'players' or (c.relname in ('tournaments', 'scouted_players') and p = 'SELECT')));
 select test.note('anon on players: no ' || p, not has_table_privilege('anon', 'public.players', p), 'catalog')
 from unnest(array['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) as p;   -- insert and update: by column only
 select test.note('exactly the contract''s writable columns: ' || r || ' ' || p,
@@ -785,12 +898,12 @@ select test.note('exactly the contract''s writable columns: ' || r || ' ' || p,
        and has_column_privilege(r, attrelid, attnum, p))
     = 'name,country,utr,class_year,class_note,committed,college,instagram,status,notes,age_group', 'catalog')
 from unnest(array['INSERT', 'UPDATE']) as p, unnest(array['anon', 'authenticated']) as r;
-select test.note('function closed to service_role, to anon but for three, fixed search_path: ' || p.proname,
-    has_function_privilege('anon', p.oid, 'execute') = (p.proname in ('link_role', 'open_coach_link', 'people_names')) and not has_function_privilege('service_role', p.oid, 'execute')
+select test.note('function closed to service_role, to anon but for five, fixed search_path: ' || p.proname,
+    has_function_privilege('anon', p.oid, 'execute') = (p.proname in ('link_role', 'open_coach_link', 'people_names', 'request_scout', 'refresh_tournaments')) and not has_function_privilege('service_role', p.oid, 'execute')
     and 'search_path=""' = any (p.proconfig), p.proconfig::text)
 from pg_proc p where p.pronamespace in ('public'::regnamespace, 'private'::regnamespace);
 select test.note('functions a signed-in user may call',
-    string_agg(p.proname, ',' order by p.proname) = 'add_member,create_coach_link,has_role,import_players,list_coach_links,list_members_setup,people_names,replace_coach_link,set_coach_link,set_member,undo_link_changes', string_agg(p.proname, ','))
+    string_agg(p.proname, ',' order by p.proname) = 'add_member,create_coach_link,has_role,import_players,import_scout,import_tournaments,list_coach_links,list_members_setup,people_names,replace_coach_link,request_scout,set_coach_link,set_member,set_update_key,undo_link_changes', string_agg(p.proname, ','))
 from pg_proc p where p.pronamespace in ('public'::regnamespace, 'private'::regnamespace) and has_function_privilege('authenticated', p.oid, 'execute');
 select test.note('index for updated_at polling', to_regclass('public.players_updated_at_idx') is not null, 'catalog');
 

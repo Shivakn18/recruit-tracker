@@ -7,11 +7,12 @@
 --
 -- Who may do what (always: active member AND authenticator code entered AND
 -- the login session still exists):
---   viewer  read players and members
---   editor  + add and edit players
+--   viewer  read players, members, tournaments and scout results
+--   editor  + add and edit players, ask for a tournament to be scouted
 --   owner   + delete players, import, manage members, read the audit log
 -- Coaches use a personal private link instead of a login: a "view only" link
--- reads players, a "can edit" link also adds and edits them, nothing more.
+-- reads players, tournaments and scout results, a "can edit" link also adds and
+-- edits players and asks for scouts, nothing more.
 
 -- The access check reads Supabase's own login tables. Stop here, before
 -- anything is changed, if this role cannot: every request would be refused.
@@ -119,6 +120,61 @@ create table if not exists private.link_changes (
 );
 create index if not exists link_changes_link_at_idx on private.link_changes (link_id, at);
 
+-- Tournaments from the public USTA and ITF calendars, and how far scouting is.
+create table if not exists public.tournaments (
+  id            uuid primary key default gen_random_uuid(),
+  source        text not null check (source in ('USTA', 'ITF')),
+  source_id     text not null check (char_length(source_id) between 1 and 100),
+  name          text not null check (char_length(name) between 1 and 200),
+  level         text not null check (char_length(level) between 1 and 40),
+  starts        date not null,
+  ends          date not null check (ends >= starts),
+  city          text check (char_length(city) <= 120),
+  region        text check (char_length(region) <= 60),      -- US state, or country name
+  country       text not null check (country ~ '^[A-Z]{3}$'),
+  surface       text check (char_length(surface) <= 40),
+  -- Shown as a link, so only addresses of the two calendars.
+  url           text not null check (char_length(url) <= 500 and url ~ '^https://(playtennis\.usta\.com|www\.world\.tennis)/[!-~]+$'),
+  draws         text[] not null default '{}' check (draws <@ array['18s', '16s']),  -- girls' draws to scout
+  scout         text check (scout in ('requested', 'done', 'no list')),
+  requested_at  timestamptz,
+  requested_by  uuid,
+  scouted_at    timestamptz,
+  scouted_count int not null default 0,
+  checked_at    timestamptz not null default clock_timestamp(),   -- last seen in the calendar
+  updated_at    timestamptz not null default clock_timestamp(),
+  unique (source, source_id)
+);
+
+-- The one key of the weekly update on the owner's computer. It can refresh the
+-- tournament lists, which are public anyway, and nothing else.
+create table if not exists private.update_key (
+  only_one   boolean primary key default true check (only_one),
+  token_hash bytea not null,
+  created_at timestamptz not null default now()
+);
+
+-- What a scout found, as it was that day. A deleted player leaves here as well.
+create table if not exists public.scouted_players (
+  tournament_id uuid not null references public.tournaments (id) on delete cascade,
+  draw          text not null check (draw in ('18s', '16s')),
+  position      int not null,
+  player_id     uuid not null references public.players (id) on delete cascade,
+  name          text not null,
+  country       text,
+  home          text check (char_length(home) <= 120),
+  utr           numeric(4,2),
+  class_year    int,
+  class_note    text,
+  committed     boolean not null,
+  college       text,
+  instagram     text,
+  outcome       text not null check (outcome in ('new', 'updated', 'same')),
+  changes       jsonb not null default '{}',                 -- {"utr": [before, after], ...}
+  primary key (tournament_id, draw, position)
+);
+create index if not exists scouted_players_player_idx on public.scouted_players (player_id);
+
 -- Keep no planner statistics about players. Anyone with the site's public key
 -- may ask the API for an ESTIMATED count with a filter. Such an estimate comes
 -- from the statistics, not from the rows, so row level security does not cover
@@ -143,6 +199,15 @@ begin
   end loop;
 end $$;
 alter index public.players_name_country_key alter column 2 set statistics 0;
+do $$
+declare
+  c record;
+begin
+  for c in select attname from pg_catalog.pg_attribute
+           where attrelid = 'public.scouted_players'::regclass and attnum > 0 and not attisdropped loop
+    execute format('alter table public.scouted_players alter column %I set statistics 0', c.attname);
+  end loop;
+end $$;
 
 -- ------------------------------------------------ row level security: on ----
 -- FORCE also applies the policies to the table owner. The SECURITY DEFINER
@@ -153,6 +218,9 @@ alter index public.players_name_country_key alter column 2 set statistics 0;
 alter table public.players   enable row level security;
 alter table public.members   enable row level security;
 alter table public.audit_log enable row level security;
+alter table public.tournaments enable row level security;
+alter table public.scouted_players enable row level security;
+alter table private.update_key enable row level security;
 alter table private.coach_links enable row level security;   -- and no policy at all
 alter table private.link_changes enable row level security;  -- the same
 
@@ -161,7 +229,7 @@ declare
   t text;
   can_force boolean := (select rolsuper or rolbypassrls from pg_catalog.pg_roles where rolname = current_user);
 begin
-  foreach t in array array['public.players', 'public.members', 'public.audit_log', 'private.coach_links', 'private.link_changes'] loop
+  foreach t in array array['public.players', 'public.members', 'public.audit_log', 'public.tournaments', 'public.scouted_players', 'private.update_key', 'private.coach_links', 'private.link_changes'] loop
     execute format('alter table %s %s row level security',
                    t, case when can_force then 'force' else 'no force' end);
   end loop;
@@ -570,6 +638,324 @@ begin
   return jsonb_build_object('inserted', n_inserted, 'updated', n_updated, 'unchanged', n_unchanged);
 end $$;
 
+-- ------------------------------------------------------ RPC: tournaments ----
+
+-- Adds new tournaments and refreshes known ones; what was scouted stays. The
+-- file holds the whole calendar of its sources, so an upcoming tournament that
+-- is missing from it was called off: it is removed, unless scouting has begun.
+create or replace function private.save_tournaments(rows jsonb)
+returns jsonb
+language plpgsql set search_path = ''
+as $$
+declare
+  n_inserted int;
+  n_updated  int;
+  n_removed  int;
+begin
+  if rows is null or jsonb_typeof(rows) <> 'array' or jsonb_array_length(rows) not between 1 and 2000 then
+    raise exception 'The import must be a list of 1 to 2,000 tournaments.' using errcode = '22023';
+  end if;
+
+  with saved as (
+    insert into public.tournaments as t (source, source_id, name, level, starts, ends, city, region, country, surface, url, draws)
+    select r.source, r.source_id, r.name, r.level, r.starts, r.ends, r.city, r.region, r.country, r.surface, r.url, coalesce(r.draws, '{}')
+    from jsonb_to_recordset(rows) as r (source text, source_id text, name text, level text, starts date, ends date,
+                                        city text, region text, country text, surface text, url text, draws text[])
+    on conflict (source, source_id) do update
+      set name = excluded.name, level = excluded.level, starts = excluded.starts, ends = excluded.ends,
+          city = excluded.city, region = excluded.region, country = excluded.country, surface = excluded.surface,
+          url = excluded.url, draws = excluded.draws, updated_at = clock_timestamp()
+      where (t.name, t.level, t.starts, t.ends, t.city, t.region, t.country, t.surface, t.url, t.draws) is distinct from
+            (excluded.name, excluded.level, excluded.starts, excluded.ends, excluded.city, excluded.region,
+             excluded.country, excluded.surface, excluded.url, excluded.draws)
+    returning xmax = 0 as is_new
+  )
+  select count(*) filter (where is_new), count(*) filter (where not is_new) into n_inserted, n_updated from saved;
+
+  with listed as (
+    select r.source, r.source_id, r.starts
+    from jsonb_to_recordset(rows) as r (source text, source_id text, starts date)
+  ), spans as (
+    select l.source, min(l.starts) as first, max(l.starts) as last from listed l group by l.source
+  )
+  delete from public.tournaments t using spans s
+    where t.source = s.source and t.starts between s.first and s.last and t.starts > current_date
+      and t.scout is null and t.scouted_count = 0
+      and not exists (select 1 from listed l where l.source = t.source and l.source_id = t.source_id);
+  get diagnostics n_removed = row_count;
+  update public.tournaments t set checked_at = clock_timestamp()
+    from jsonb_to_recordset(rows) as r (source text, source_id text)
+    where t.source = r.source and t.source_id = r.source_id;
+
+  return jsonb_build_object('inserted', n_inserted, 'updated', n_updated, 'removed', n_removed,
+                            'unchanged', jsonb_array_length(rows) - n_inserted - n_updated);
+end $$;
+
+create or replace function public.import_tournaments(rows jsonb)
+returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+begin
+  perform private.require_owner();
+  return private.save_tournaments(rows);
+end $$;
+
+-- The same for the weekly update, which has no login but the update key in the
+-- x-update-key header. Nobody looks at a preview there, so a list that would
+-- take out many tournaments at once is refused: more likely a broken download.
+create or replace function public.refresh_tournaments(rows jsonb)
+returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  token  text;
+  before int;
+  counts jsonb;
+begin
+  begin
+    token := nullif(current_setting('request.headers', true), '')::jsonb ->> 'x-update-key';
+  exception when others then
+    token := null;
+  end;
+  if token is null or token !~ '^[0-9a-f]{64}$' or not exists (
+      select 1 from private.update_key k where k.token_hash = sha256(convert_to(token, 'UTF8'))) then
+    raise exception 'This update key does not work.' using errcode = '42501';
+  end if;
+  select count(*) into before from public.tournaments t where t.starts > current_date;
+  counts := private.save_tournaments(rows);
+  if (counts ->> 'removed')::int > greatest(10, before / 5) then
+    raise exception 'Nothing was changed: this list would take out % of % upcoming tournaments.', counts ->> 'removed', before
+      using errcode = '22023';
+  end if;
+  return counts;
+end $$;
+
+-- Makes a new update key (the old one stops working) or, with false, turns the
+-- weekly update off. The key is shown once; only its hash is kept.
+create or replace function public.set_update_key(wanted boolean)
+returns text
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  token text;
+begin
+  perform private.require_owner();
+  delete from private.update_key where only_one;
+  if wanted then
+    token := private.new_token();
+    insert into private.update_key (token_hash) values (sha256(convert_to(token, 'UTF8')));
+  end if;
+  return token;
+end $$;
+
+-- The Scout button (wanted = true) and taking it back (false). Editors, owners
+-- and "can edit" links. It only sets a mark; the lookups happen elsewhere.
+create or replace function public.request_scout(tournament uuid, wanted boolean)
+returns void
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  t public.tournaments%rowtype;
+begin
+  if private.has_role(array['owner', 'editor']) is not true and private.link_role() is distinct from 'editor' then
+    raise exception 'You are not allowed to ask for a scout.' using errcode = '42501';
+  end if;
+  select * into t from public.tournaments x where x.id = request_scout.tournament for update;
+  if not found then
+    raise exception 'This tournament is no longer in the list.' using errcode = '22023';
+  end if;
+  if wanted and cardinality(t.draws) = 0 then
+    raise exception 'This tournament has no girls'' 18s or 16s.' using errcode = '22023';
+  end if;
+  if wanted and t.scout is distinct from 'requested' then
+    update public.tournaments x
+      set scout = 'requested', requested_at = clock_timestamp(), requested_by = private.actor(), updated_at = clock_timestamp()
+      where x.id = t.id;
+  elsif wanted is false and t.scout = 'requested' then
+    update public.tournaments x
+      set scout = case when t.scouted_count > 0 then 'done' end, requested_at = null, requested_by = null, updated_at = clock_timestamp()
+      where x.id = t.id;
+  end if;
+end $$;
+
+-- Saves what a scout found and brings the players up to date. Unlike
+-- import_players it also replaces the class year, and the college of a
+-- committed player. It never touches status or notes and never takes away a
+-- committed mark. With preview = true everything is worked out and undone again.
+-- An empty list means: the entry list is not out yet.
+create or replace function public.import_scout(tournament uuid, rows jsonb, preview boolean)
+returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  t           public.tournaments%rowtype;
+  item        jsonb;
+  row_no      int := 0;
+  place       jsonb := '{"18s": 0, "16s": 0}';
+  raw         text;
+  v_draw      text;
+  v_name      text;
+  v_key       text;
+  v_country   text;
+  v_home      text;
+  v_utr       numeric;
+  v_year      int;
+  v_note      text;
+  v_committed boolean;
+  v_college   text;
+  v_instagram text;
+  ids         uuid[];
+  cur         public.players%rowtype;
+  want        public.players%rowtype;
+  v_changes   jsonb;
+  v_outcome   text;
+  seen        jsonb := '{}';      -- player id -> what this scout did to her so far
+  elsewhere   jsonb := '[]';
+  counts      jsonb;
+begin
+  perform private.require_owner();
+  if rows is null or jsonb_typeof(rows) <> 'array' or jsonb_array_length(rows) > 1000 then
+    raise exception 'The scout must be a list of at most 1,000 players.' using errcode = '22023';
+  end if;
+  lock table public.players in share row exclusive mode;
+  select * into t from public.tournaments x where x.id = import_scout.tournament for update;
+  if not found then
+    raise exception 'This tournament is not in the list.' using errcode = '22023';
+  end if;
+
+  begin
+    if jsonb_array_length(rows) > 0 then
+      -- The same scout again (nobody asked for a new one): keep what it changed the first time.
+      if t.scout = 'done' then
+        select coalesce(jsonb_object_agg(s.player_id, jsonb_build_object('outcome', s.outcome, 'changes', s.changes)), '{}') into seen
+          from public.scouted_players s where s.tournament_id = t.id;
+      end if;
+      delete from public.scouted_players s where s.tournament_id = t.id;
+    end if;
+
+    for item in select e.value from jsonb_array_elements(rows) with ordinality as e(value, n) order by e.n loop
+      row_no := row_no + 1;
+
+      -- 1. Validate.
+      if jsonb_typeof(item) <> 'object' then
+        raise exception 'Row %: not a player record.', row_no using errcode = '22023';
+      end if;
+      perform 1 from jsonb_object_keys(item) as k
+        where k <> all (array['draw', 'name', 'country', 'home', 'utr', 'class_year', 'class_note', 'committed', 'college', 'instagram']);
+      if found then
+        raise exception 'Row %: unknown column.', row_no using errcode = '22023';
+      end if;
+      v_draw := item ->> 'draw';
+      if v_draw is null or v_draw <> all (t.draws) then
+        raise exception 'Row %: this tournament has no such draw.', row_no using errcode = '22023';
+      end if;
+      v_name := regexp_replace(private.import_text(item, 'name', row_no, 120), '\s+', ' ', 'g');
+      v_key  := private.name_key(v_name);
+      if coalesce(v_key, '') = '' then
+        raise exception 'Row %: name is missing.', row_no using errcode = '22023';
+      end if;
+      v_country := private.import_text(item, 'country', row_no, 3);
+      if v_country !~ '^[A-Z]{3}$' then
+        raise exception 'Row %: country must be 3 capital letters.', row_no using errcode = '22023';
+      end if;
+      v_home := private.import_text(item, 'home', row_no, 120);
+      raw := nullif(btrim(item ->> 'utr'), '');
+      if raw !~ '^[0-9]{1,2}(\.[0-9]{1,10})?$' or raw::numeric > 16.5 then
+        raise exception 'Row %: utr must be a number from 0 to 16.5.', row_no using errcode = '22023';
+      end if;
+      v_utr := round(raw::numeric, 2);
+      raw := nullif(btrim(item ->> 'class_year'), '');
+      if raw !~ '^(20[0-9]{2}|2100)$' then
+        raise exception 'Row %: class_year must be a year from 2000 to 2100.', row_no using errcode = '22023';
+      end if;
+      v_year := raw::int;
+      v_note := private.import_text(item, 'class_note', row_no, 500);
+      raw := coalesce(item ->> 'committed', 'false');
+      if raw not in ('true', 'false') then
+        raise exception 'Row %: committed must be true or false.', row_no using errcode = '22023';
+      end if;
+      v_committed := raw::boolean;
+      v_college   := private.import_text(item, 'college', row_no, 120);
+      v_instagram := private.import_text(item, 'instagram', row_no, 30);
+      if v_instagram !~ '^[A-Za-z0-9._]{1,30}$' then
+        raise exception 'Row %: instagram is not a valid handle.', row_no using errcode = '22023';
+      end if;
+
+      -- 2. Find her. USTA lists give a home state, not a nationality, so there a
+      -- single player with that name counts, if her class year does not differ.
+      select * into cur from public.players p
+        where p.name_key = v_key and coalesce(p.country, '') = coalesce(v_country, '');
+      if not found and (t.source = 'USTA' or v_country is null) then
+        select array_agg(p.id) into ids from public.players p where p.name_key = v_key;
+        select * into cur from public.players p
+          where cardinality(ids) = 1 and p.id = ids[1]
+            and (p.class_year is null or v_year is null or p.class_year = v_year);
+        if found then elsewhere := elsewhere || to_jsonb(row_no); end if;
+      end if;
+
+      -- 3. Add or update her.
+      v_changes := '{}';
+      if cur.id is null then
+        insert into public.players (name, country, utr, class_year, class_note, committed, college, instagram, age_group)
+          values (v_name, v_country, v_utr, v_year, v_note, v_committed, v_college, v_instagram, 'U18')
+          returning * into want;
+        v_outcome := 'new';
+      else
+        want := cur;
+        want.utr        := coalesce(v_utr, cur.utr);
+        want.class_year := coalesce(v_year, cur.class_year);
+        if coalesce(btrim(cur.class_note), '') = '' then want.class_note := coalesce(v_note, cur.class_note); end if;
+        want.committed  := cur.committed or v_committed;
+        if v_committed then want.college := coalesce(v_college, cur.college); end if;
+        want.instagram  := coalesce(cur.instagram, v_instagram);
+        want.age_group  := coalesce(cur.age_group, 'U18');
+        select coalesce(jsonb_object_agg(f.k, jsonb_build_array(to_jsonb(cur) -> f.k, to_jsonb(want) -> f.k)), '{}') into v_changes
+          from unnest(array['utr', 'class_year', 'committed', 'college', 'instagram']) as f(k)
+          where to_jsonb(cur) -> f.k is distinct from to_jsonb(want) -> f.k;
+        if want is distinct from cur then
+          update public.players p
+            set utr = want.utr, class_year = want.class_year, class_note = want.class_note, committed = want.committed,
+                college = want.college, instagram = want.instagram, age_group = want.age_group
+            where p.id = cur.id;
+        end if;
+        v_outcome := case when v_changes <> '{}' then 'updated' else 'same' end;
+      end if;
+      if seen ? want.id::text then
+        -- Before = the value before the first of the changes.
+        select coalesce(jsonb_object_agg(k, jsonb_build_array(coalesce(was -> k, v_changes -> k) -> 0, coalesce(v_changes -> k, was -> k) -> 1)), '{}')
+          into v_changes
+          from (select seen -> want.id::text -> 'changes' as was) as w,
+               lateral (select jsonb_object_keys(was || v_changes) as k) as keys;
+        v_outcome := case when seen -> want.id::text ->> 'outcome' = 'new' then 'new'
+                          when v_changes <> '{}' then 'updated' else 'same' end;
+      end if;
+      seen  := jsonb_set(seen, array[want.id::text], jsonb_build_object('outcome', v_outcome, 'changes', v_changes, 'listed', true));
+      place := jsonb_set(place, array[v_draw], to_jsonb((place ->> v_draw)::int + 1));
+      insert into public.scouted_players
+        (tournament_id, draw, position, player_id, name, country, home, utr, class_year, class_note, committed, college, instagram, outcome, changes)
+      values
+        (t.id, v_draw, (place ->> v_draw)::int, want.id, want.name, want.country, v_home, want.utr, want.class_year,
+         coalesce(v_note, want.class_note), want.committed, want.college, want.instagram, v_outcome, v_changes);
+    end loop;
+
+    select jsonb_build_object('players', count(*), 'inserted', count(*) filter (where s.value ->> 'outcome' = 'new'),
+                              'updated', count(*) filter (where s.value ->> 'outcome' = 'updated'),
+                              'unchanged', count(*) filter (where s.value ->> 'outcome' = 'same'), 'other_country', elsewhere)
+      into counts from jsonb_each(seen) as s where s.value ? 'listed';
+    update public.tournaments x
+      set scouted_count = case when row_no > 0 then (counts ->> 'players')::int else t.scouted_count end,
+          scout = case when row_no > 0 or t.scouted_count > 0 then 'done' else 'no list' end,
+          scouted_at = clock_timestamp(), updated_at = clock_timestamp()
+      where x.id = t.id;
+    if preview is not false then
+      raise exception 'preview' using errcode = 'RTPRE';
+    end if;
+  exception when sqlstate 'RTPRE' then
+    null;   -- everything in this block is undone
+  end;
+  return counts;
+end $$;
+
 -- ---------------------------------------------------------- RPC: members ----
 
 -- Adds a person switched off. They set up their authenticator on the site and
@@ -885,7 +1271,7 @@ declare
   p record;
 begin
   for p in select schemaname, tablename, policyname from pg_catalog.pg_policies
-           where (schemaname = 'public' and tablename in ('players', 'members', 'audit_log'))
+           where (schemaname = 'public' and tablename in ('players', 'members', 'audit_log', 'tournaments', 'scouted_players'))
               or (schemaname = 'private' and tablename in ('coach_links', 'link_changes')) loop
     execute format('drop policy %I on %I.%I', p.policyname, p.schemaname, p.tablename);
   end loop;
@@ -911,6 +1297,16 @@ create policy players_link_update on public.players for update to anon
   using ((select private.link_role()) = 'editor')
   with check ((select private.link_role()) = 'editor');
 
+-- Everybody who may read players may read the tournaments. Writing: functions only.
+create policy tournaments_select on public.tournaments for select to authenticated
+  using ((select private.has_role(array['owner', 'editor', 'viewer'])));
+create policy tournaments_link_select on public.tournaments for select to anon
+  using ((select private.link_role()) in ('editor', 'viewer'));
+create policy scouted_players_select on public.scouted_players for select to authenticated
+  using ((select private.has_role(array['owner', 'editor', 'viewer'])));
+create policy scouted_players_link_select on public.scouted_players for select to anon
+  using ((select private.link_role()) in ('editor', 'viewer'));
+
 create policy members_select on public.members for select to authenticated
   using ((select private.has_role(array['owner', 'editor', 'viewer'])));
 
@@ -922,16 +1318,16 @@ create policy audit_log_select on public.audit_log for select to authenticated
 -- all back, then give the minimum. service_role (the secret key) ignores row
 -- level security and is not used by this site, so it gets nothing either.
 
-revoke all on table public.players, public.members, public.audit_log
+revoke all on table public.players, public.members, public.audit_log, public.tournaments, public.scouted_players
   from public, anon, authenticated, service_role;
-revoke all on table private.coach_links, private.link_changes from public, anon, authenticated, service_role;
+revoke all on table private.coach_links, private.link_changes, private.update_key from public, anon, authenticated, service_role;
 revoke all on sequence public.audit_log_id_seq
   from public, anon, authenticated, service_role;
 
 -- `anon` gets these rights for the coach links. Without a valid link the
 -- policies leave it with zero rows, and inserts are refused before any check
 -- that could reveal whether a player exists.
-grant select on public.players to anon, authenticated;
+grant select on public.players, public.tournaments, public.scouted_players to anon, authenticated;
 grant delete on public.players to authenticated;
 grant insert (name, country, utr, class_year, class_note, committed, college, instagram, status, notes, age_group)
   on public.players to anon, authenticated;
@@ -947,6 +1343,11 @@ grant execute on function private.link_role() to anon;                 -- used b
 
 revoke all on function
   public.import_players(jsonb),
+  public.import_tournaments(jsonb),
+  public.set_update_key(boolean),
+  public.refresh_tournaments(jsonb),
+  public.import_scout(uuid, jsonb, boolean),
+  public.request_scout(uuid, boolean),
   public.add_member(text, text, text),
   public.set_member(uuid, text, boolean),
   public.list_members_setup(),
@@ -960,6 +1361,10 @@ revoke all on function
   from public, anon, authenticated, service_role;
 grant execute on function
   public.import_players(jsonb),
+  public.import_tournaments(jsonb),
+  public.set_update_key(boolean),
+  public.import_scout(uuid, jsonb, boolean),
+  public.request_scout(uuid, boolean),
   public.add_member(text, text, text),
   public.set_member(uuid, text, boolean),
   public.list_members_setup(),
@@ -971,7 +1376,8 @@ grant execute on function
   public.people_names()
   to authenticated;
 
-grant execute on function public.people_names(), public.open_coach_link() to anon;
+grant execute on function public.people_names(), public.open_coach_link(), public.request_scout(uuid, boolean),
+  public.refresh_tournaments(jsonb) to anon;
 
 -- Things created later by this same role start closed as well. (The PUBLIC
 -- right to run functions is a built-in default, which can only be removed for

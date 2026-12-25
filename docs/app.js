@@ -8,6 +8,7 @@ import * as api from "./api.js";
 import * as store from "./store.js";
 import * as list from "./list.js";
 import * as dialogs from "./dialogs.js";
+import * as tournaments from "./tournaments.js";
 
 const POLL_MS = 15000;
 const FULL_LOAD_MS = 5 * 60000;
@@ -44,6 +45,10 @@ function start() {
     showPlayers: goToPage,
     edit: (id) => dialogs.openPlayer(id, { isOwner: me?.role === "owner", onSaved: () => list.drawAfterEdit(id) }),
     merged: (player) => toast(`${store.nameOf(player.updated_by) ?? "Someone else"} also changed ${inSentence(player.name)} just now. Both changes are kept.`),
+  });
+  tournaments.setUp({
+    open: (id) => goToPage("tournaments", id),
+    back: () => goToPage("tournaments"),
   });
   store.onChange(({ ids, typing }) => {
     if (!me) return;
@@ -205,7 +210,7 @@ async function showPlayers() {
   lastFull = Date.now();
   $("#auth").hidden = true;
   $("#tracker").hidden = false;
-  openPage(history.state?.page);
+  openPage(history.state?.page, history.state?.tournament);
   list.draw();
   setLive(true);
   store.saveAllDrafts(); // text kept from before a forced sign-out
@@ -213,7 +218,7 @@ async function showPlayers() {
 }
 
 /** Shows one page of the menu bar. The players stay loaded and up to date behind the other pages. */
-function openPage(name) {
+function openPage(name, tournament) {
   const page = PAGES.includes(name) ? name : "home";
   const players = page === "lists" || page === "sheet";
   if (players) list.showInterface(page);
@@ -226,6 +231,8 @@ function openPage(name) {
     if (button.dataset.page === page) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
+  if (page === "tournaments") tournaments.show(tournament);
+  if (page === "home") tournaments.showHome();
   window.scrollTo(0, 0);
 }
 
@@ -233,10 +240,10 @@ function openPage(name) {
  * Opens a page the user asked for. It goes in the history without changing the address (a coach link
  * lives there), so the Back button and a reload work, and a new visit starts at Home.
  */
-function goToPage(name) {
-  if ($("#tracker").dataset.page === name) return;
-  history.pushState({ page: name }, "");
-  openPage(name);
+function goToPage(name, tournament = null) {
+  if ($("#tracker").dataset.page === name && (history.state?.tournament ?? null) === tournament) return;
+  history.pushState({ page: name, tournament }, "");
+  openPage(name, tournament);
 }
 
 /** Asks the server whether I still have access. If not, closes the tracker and returns false. */
@@ -277,6 +284,7 @@ function setMe(person) {
   if (!newRole) return;
   const canEdit = me.role !== "viewer";
   list.setCanEdit(canEdit);
+  tournaments.setCanEdit(canEdit);
   $("#add-player").hidden = !canEdit;
   for (const item of document.querySelectorAll("#menu-items .owner")) item.hidden = me.role !== "owner";
   if (!$("#tracker").hidden) list.draw();
@@ -344,6 +352,7 @@ function closeTracker({ keepDrafts = false } = {}) {
   $("#toasts").replaceChildren();
   store.clear({ keepDrafts });
   list.reset();
+  tournaments.clear();
 }
 
 /**
@@ -370,6 +379,8 @@ const menuActions = {
   import: () => dialogs.openImport(),
   export: () => dialogs.exportCsv(),
   utr: () => dialogs.openUtrExport(),
+  tournaments: () => dialogs.openTournamentImport(),
+  weekly: () => dialogs.openWeeklyUpdate(),
   people: () => dialogs.openPeople({ onChanged: () => { if (me) checkMember(); } }),
   history: () => dialogs.openHistory(),
   password: changePassword,
@@ -385,7 +396,7 @@ function wireMenu() {
   for (const button of document.querySelectorAll("#pages button")) {
     button.addEventListener("click", () => goToPage(button.dataset.page));
   }
-  window.addEventListener("popstate", () => { if (me && !$("#tracker").hidden) openPage(history.state?.page); });
+  window.addEventListener("popstate", () => { if (me && !$("#tracker").hidden) openPage(history.state?.page, history.state?.tournament); });
   $("#tip-change").addEventListener("click", changePassword);
   $("#tip-close").addEventListener("click", () => { $("#password-tip").hidden = true; });
   $("#add-player").addEventListener("click", () =>
@@ -428,6 +439,7 @@ async function poll() {
       await store.loadAll();
       lastFull = Date.now();
     } else await store.loadChanges();
+    await tournaments.update();
     if (!me) return;
     setLive(true);
     list.updateTimes();

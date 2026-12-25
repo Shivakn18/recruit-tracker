@@ -1,4 +1,5 @@
 // CSV import and export.
+import { el } from "./dom.js";
 import { FIELDS, foldName, identity, inSentence, instagramUrl, readPlayer } from "./players.js";
 
 export const MAX_ROWS = 2000;
@@ -21,8 +22,26 @@ export function toCsv(players, fields = FIELDS) {
     if (field === "instagram") return player.instagram ? instagramUrl(player.instagram) : "";
     return cell(player[field]);
   }).join(","));
-  // The mark at the start makes Excel read accents correctly.
-  return `\uFEFF${[fields.join(","), ...lines].join("\r\n")}\r\n`;
+  return asFile([fields.join(","), ...lines]);
+}
+
+// The mark at the start makes Excel read accents correctly.
+const asFile = (lines) => `\uFEFF${lines.join("\r\n")}\r\n`;
+
+/** Any table, the first row being the headings. Not meant for importing again. */
+export const tableCsv = (rows) => asFile(rows.map((row) => row.map(cell).join(",")));
+
+/** Hands a CSV file to the browser, with today's date in its name. */
+export function saveFile(name, csv) {
+  const today = new Date();
+  const date = [today.getFullYear(), today.getMonth() + 1, today.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+  saveText(`${name}-${date}.csv`, csv, "text/csv;charset=utf-8");
+}
+
+export function saveText(filename, text, type = "text/plain") {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  el("a", { href: url, download: filename }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
 /** Splits CSV text into rows of cells. Handles quotes, line breaks inside quotes, and , ; or tab. */

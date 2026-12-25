@@ -4,8 +4,9 @@ import { FIELDS, LABELS, inSentence, STATUSES, CHOICES, COMMITTED, AGE_GROUPS, T
 import { whereIs, openAgeGroup } from "./list.js";
 import * as store from "./store.js";
 import * as api from "./api.js";
+import * as tournaments from "./tournaments.js";
 import { changePassword, coachLinkAddress } from "./auth.js";
-import { readCsv, previewImport, toCsv } from "./csv.js";
+import { readCsv, previewImport, saveFile, saveText, toCsv } from "./csv.js";
 
 const errorLine = () => el("p", { class: "error", role: "alert", hidden: true });
 const closeButton = () =>
@@ -253,16 +254,122 @@ export function openImport() {
   }
 }
 
+/** The key that lets the weekly update on the owner's computer refresh the tournament lists. */
+export function openWeeklyUpdate() {
+  const line = errorLine();
+  const news = el("p", { role: "status" });
+  const run = (wanted) => async (event) => {
+    event.target.disabled = true;
+    report(line, "");
+    try {
+      const key = await api.setUpdateKey(wanted);
+      if (key) saveText("recruit-tracker-update-key.txt", key);
+      news.textContent = key ? "The key is in your Downloads folder. Leave it there: the weekly update takes it from there and puts it away. Never send it to anyone."
+        : "The weekly update is off.";
+    } catch (error) {
+      if (!error.sessionEnded) report(line, error.message);
+    }
+    event.target.disabled = false;
+  };
+  openDialog("Weekly tournament update", el("div", {},
+    el("p", {}, "Claude on your computer can refresh the USTA and ITF lists every week without a login. For that it needs a key. The key can only change the tournament lists. It cannot see or change players."),
+    el("p", {}, "A new key replaces the one before."), line, news,
+    el("div", { class: "actions" },
+      el("button", { type: "button", class: "primary", onclick: run(true) }, "Create key"),
+      el("button", { type: "button", onclick: run(false) }, "Turn off"), closeButton())), { wide: true });
+}
+
+/** The files Claude makes: the tournament calendars, or what a scout found. */
+export function openTournamentImport() {
+  const result = el("div", { "aria-live": "polite" });
+  const file = el("input", { type: "file", accept: ".json,application/json" });
+  openDialog("Import tournaments or scout", el("div", {},
+    el("p", {}, "Choose the file that Claude made. You will see what it holds before anything is saved."),
+    el("label", {}, "File ", file), result, el("div", { class: "actions" }, closeButton())), { wide: true });
+  const counts = (items) => el("dl", { class: "counts" }, ...items.map(([name, n]) => el("div", {}, el("dt", {}, name), el("dd", {}, String(n)))));
+
+  file.addEventListener("change", async () => {
+    result.replaceChildren();
+    if (!file.files[0]) return;
+    file.disabled = true;
+    try {
+      if (file.files[0].size > 5_000_000) throw new Error("This file is too big.");
+      let data = null;
+      try { data = JSON.parse(await file.files[0].text()); } catch { /* said below */ }
+      if (Array.isArray(data?.rows) && data.kind === "tournaments") previewTournaments(data.rows);
+      else if (Array.isArray(data?.rows) && data.kind === "scout") await previewScout(data);
+      else throw new Error("This is not a tournament or scout file.");
+    } catch (error) {
+      if (!error.sessionEnded) result.append(el("p", { class: "error", role: "alert" }, error.message));
+    } finally {
+      file.disabled = false;
+    }
+  });
+
+  function previewTournaments(rows) {
+    result.append(
+      counts(["USTA", "ITF"].map((source) => [source, rows.filter((row) => row.source === source).length])),
+      el("p", {}, "New tournaments are added and known ones brought up to date. Upcoming ones that are no longer in the calendar are taken out, unless they were scouted or a scout is requested."));
+    addButton(`Import ${rows.length} tournaments`, async () => {
+      const done = await api.importTournaments(rows);
+      return `Done. ${done.inserted} new, ${done.updated} updated, ${done.unchanged} without changes, ${done.removed} taken out.`;
+    });
+  }
+
+  async function previewScout({ source, source_id: sourceId, rows }) {
+    const tournament = await tournaments.find(source, sourceId);
+    if (!tournament) throw new Error("This tournament is not in the list. Import the tournaments first.");
+    result.append(el("h3", {}, inSentence(tournament.name)));
+    if (!rows.length) {
+      result.append(el("p", {}, "The entry list was not out yet. This is noted at the tournament. No player changes."));
+      addButton("Save", async () => { await api.importScout(tournament.id, [], false); return "Done. The entry list is marked as not out yet."; });
+      return;
+    }
+    const found = await api.importScout(tournament.id, rows, true); // works everything out, saves nothing
+    result.append(
+      counts([["Girls", found.players], ["New", found.inserted], ["Updated", found.updated], ["No change", found.unchanged]]),
+      el("p", {}, "For players already here, the UTR and class year are replaced, a new commitment is added and empty fields are filled. Their status and notes never change."));
+    if (found.other_country.length) {
+      result.append(el("p", {}, el("strong", {}, "Same name, but listed here under another country. Is this the same girl?")),
+        el("ul", { class: "problems" }, ...found.other_country.map((n) => el("li", {}, inSentence(String(rows[n - 1].name))))));
+    }
+    addButton(`Import ${found.players === 1 ? "1 girl" : `${found.players} girls`}`, async () => {
+      const done = await api.importScout(tournament.id, rows, false);
+      return `Done. ${done.inserted} new, ${done.updated} updated, ${done.unchanged} without changes.`;
+    });
+  }
+
+  function addButton(label, save) {
+    const go = el("button", { type: "button", class: "primary" }, label);
+    const line = errorLine();
+    result.append(line, go);
+    go.addEventListener("click", async () => {
+      go.disabled = file.disabled = true;
+      report(line, "");
+      go.textContent = "Importing…";
+      try {
+        result.replaceChildren(el("p", { role: "status" }, await save()));
+        await Promise.all([store.loadAll(), tournaments.reload()]).catch(() => {}); // the next live update tries again
+      } catch (error) {
+        if (error.sessionEnded) return;
+        report(line, error.status === 0
+          ? "The connection was lost, so it is not clear if this worked. It is safe to import the same file again."
+          : `Nothing was imported. ${error.message}`);
+        go.disabled = false;
+        go.textContent = label;
+      } finally {
+        file.disabled = false;
+      }
+    });
+  }
+}
+
 /** Loads the latest players and offers the chosen ones as a file. */
 async function download(name, choose, fields) {
   try {
     await store.loadAll();
     const list = [...store.players.values()].filter((p) => !p.gone && choose(p)).sort((a, b) => a.name.localeCompare(b.name));
-    const url = URL.createObjectURL(new Blob([toCsv(list, fields)], { type: "text/csv;charset=utf-8" }));
-    const today = new Date();
-    const date = [today.getFullYear(), today.getMonth() + 1, today.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
-    el("a", { href: url, download: `${name}-${date}.csv` }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    saveFile(name, toCsv(list, fields));
     toast(`${list.length} players exported.`);
   } catch (error) {
     if (!error.sessionEnded) toast(`Export failed. ${error.message}`, true);

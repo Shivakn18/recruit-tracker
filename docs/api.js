@@ -45,6 +45,26 @@ export const addPlayer = async (player) =>
 export const deletePlayer = (id) =>
   rest(`players?id=eq.${enc(id)}`, { method: "DELETE", headers: RETURN_ROW });
 
+/** All tournaments, or those changed since a moment (ISO time). */
+export async function tournaments(since) {
+  const all = [];
+  for (;;) {
+    const after = all.length ? `&id=gt.${enc(all.at(-1).id)}` : "";
+    const page = await rest(`tournaments?select=*&order=id&limit=${PAGE}${after}${since ? `&updated_at=gt.${enc(since)}` : ""}`);
+    all.push(...page);
+    if (page.length < PAGE) return all;
+  }
+}
+
+/** What a scout found, in the order of the entry list. */
+export const scoutedPlayers = (id) => rest(`scouted_players?select=*&tournament_id=eq.${enc(id)}&order=draw.desc,position&limit=${PAGE}`);
+export const requestScout = (id, wanted) => rpc("request_scout", { tournament: id, wanted });
+/** Returns the new key, once. With false: turns the weekly update off. */
+export const setUpdateKey = (wanted) => rpc("set_update_key", { wanted });
+export const importTournaments = (rows) => rpc("import_tournaments", { rows });
+/** preview: works out the counts and saves nothing. */
+export const importScout = (id, rows, preview) => rpc("import_scout", { tournament: id, rows, preview });
+
 export const importPlayers = (rows) => rpc("import_players", { rows });
 
 /** Who this coach link belongs to: {id, display_name, role}, or null when it does not work. */
