@@ -4,6 +4,7 @@ import { inSentence, instagramUrl, plain, showValue, statusOf } from "./players.
 import { saveFile, tableCsv } from "./csv.js";
 import * as api from "./api.js";
 import * as store from "./store.js";
+import { CELLS, Row } from "./list.js";
 
 const SOURCES = ["USTA", "ITF"];
 const OVERLAP_MS = 5000;
@@ -13,6 +14,7 @@ let source = "USTA";
 let open = null; // id of the tournament whose results are on screen
 let results = null; // {id, scoutedAt, rows} of that tournament
 let draw18or16 = null;
+const resultRows = new Map(); // player id -> Row, for the girls on screen
 let canEdit = false;
 let loaded = false;
 let lastSeen = 0;
@@ -77,6 +79,8 @@ export function clear() {
   $("#filter-form").reset();
   $("#tournament-list").replaceChildren();
   $("#scout-result").replaceChildren();
+  delete $("#scout-result").dataset.key;
+  resultRows.clear();
   $("#week").replaceChildren();
 }
 
@@ -291,25 +295,28 @@ function whatChanged(player) {
   return parts.join(", ") || "No change";
 }
 
-const commitment = (player) => (player.committed ? player.college ?? "Committed" : "");
 const statusNow = (player) => { const now = store.players.get(player.player_id); return now ? statusOf(now) : ""; };
-const place = (player) => [player.country, player.home].filter(Boolean).join(", ");
+/** What the database says now, so a correction shows here too. A deleted player stays as the scout found her. */
+const current = (player) => { const now = store.players.get(player.player_id); return now ? { ...player, ...now } : player; };
 
 function renderResults() {
   const box = $("#scout-result");
   const row = tournaments.get(open);
   const back = el("button", { type: "button", class: "link back", onclick: () => actions.back() }, "Back to tournaments");
   if (!row) {
+    delete box.dataset.key;
     box.replaceChildren(back, el("p", {}, loaded ? "This tournament is no longer in the list." : "Loading…"));
     return;
   }
   const head = [back, el("h2", {}, plain(row.name)), el("p", {}, line(row)), el("p", {}, link(row))];
   if (results?.id !== open) {
+    delete box.dataset.key;
     box.replaceChildren(...head, el("p", {}, "Loading…"));
     return;
   }
   const { rows } = results;
   if (!rows.length) {
+    delete box.dataset.key;
     box.replaceChildren(...head, el("p", {}, "There are no results yet."), scoutPart(row) ?? "");
     return;
   }
@@ -317,16 +324,17 @@ function renderResults() {
   if (!draws.includes(draw18or16)) [draw18or16] = draws;
   const shown = rows.filter((player) => player.draw === draw18or16);
   const count = (outcome) => new Set(rows.filter((player) => player.outcome === outcome).map((player) => player.player_id)).size;
-  const cells = (tag, ...items) => el("tr", {}, ...items.map((item) => el(tag, tag === "th" ? { scope: "col" } : {}, item ?? "")));
+  // Drawn anew only when the list itself is another one, so a menu or note in use is never taken away.
+  const key = JSON.stringify([open, results.scoutedAt, row.updated_at, draw18or16, canEdit, shown.map((player) => (store.players.has(player.player_id) ? 1 : 0)).join("")]);
+  if (box.dataset.key === key) {
+    for (const each of resultRows.values()) each.update();
+    return;
+  }
+  resultRows.clear();
+  const headings = ["#", "Name", "From", "UTR", "Class", "Commitment", "Instagram", "Status", "Notes", "What changed", ...(canEdit ? ["Edit"] : [])];
   const table = el("table", {},
-    el("thead", {}, cells("th", "#", "Name", "From", "UTR", "Class", "Commitment", "Instagram", "Status", "What changed")),
-    el("tbody", {}, ...shown.map((player) => {
-      const status = statusNow(player);
-      return cells("td", String(player.position), el("strong", {}, plain(player.name)), plain(place(player)),
-        player.utr === null ? "" : Number(player.utr).toFixed(2), String(player.class_year ?? plain(player.class_note ?? "")), plain(commitment(player)),
-        player.instagram ? el("a", { href: instagramUrl(player.instagram), target: "_blank", rel: "noopener noreferrer" }, `@${player.instagram}`) : "",
-        status ? el("span", { class: "status-select", "data-status": status }, status) : "", whatChanged(player));
-    })));
+    el("thead", {}, el("tr", {}, ...headings.map((text) => el("th", { scope: "col" }, text)))),
+    el("tbody", {}, ...shown.map(resultRow)));
   const { scrollLeft = 0 } = $(".table-scroll", box) ?? {};
   box.replaceChildren(...head,
     el("p", {}, `Scouted on ${when(row.scouted_at)}: ${row.scouted_count} ${row.scouted_count === 1 ? "girl" : "girls"}. ${count("new")} new, ${count("updated")} updated, ${count("same")} without changes.`),
@@ -337,12 +345,39 @@ function renderResults() {
         `Girls' ${name} `, el("span", { class: "n" }, String(rows.filter((player) => player.draw === name).length))))) : el("h3", {}, `Girls' ${draws[0]}`),
     el("div", { class: "table-scroll", tabindex: "0", role: "region", "aria-label": `Girls' ${draw18or16}` }, table));
   $(".table-scroll", box).scrollLeft = scrollLeft;
+  box.dataset.key = key;
+}
+
+/** One girl: the same menu, notes and Edit button as in the player list. */
+function resultRow(player) {
+  const cells = Object.fromEntries(CELLS.map((name) => [name, el(name === "state" ? "div" : name === "name" ? "strong" : "span", { class: name })]));
+  cells.state.hidden = true;
+  if (store.players.has(player.player_id)) resultRows.set(player.player_id, new Row(player.player_id, cells));
+  else {
+    setText(cells.name, plain(player.name));
+    setText(cells.country, player.country ?? "");
+    setText(cells.utr, player.utr === null ? "" : showValue("utr", player.utr));
+    setText(cells.class, String(player.class_year ?? plain(player.class_note ?? "")));
+    setText(cells.commit, !player.committed ? "No" : player.college ? `Yes - ${plain(player.college)}` : "Yes");
+    if (player.instagram) cells.ig.append(el("a", { href: instagramUrl(player.instagram), target: "_blank", rel: "noopener noreferrer" }, `@${player.instagram}`));
+    setText(cells.notes, "No longer in the player list");
+  }
+  const td = (...items) => el("td", {}, ...items);
+  return el("tr", {}, td(String(player.position)), td(cells.name), td(cells.country, player.home ? el("span", { class: "home-town" }, plain(player.home)) : ""),
+    td(cells.utr), td(cells.class), td(cells.commit), td(cells.ig), td(cells.status, cells.state), td(cells.notes), td(whatChanged(player)), ...(canEdit ? [td(cells.edit)] : []));
+}
+
+/** Called after every change to players, from here, from the lists or from another coach. */
+export function drawPlayers(ids) {
+  if (!open || !results || $("#page-tournaments").hidden) return; // drawn when the page is opened
+  if (ids.some((id) => resultRows.has(id) !== store.players.has(id))) renderResults();
+  for (const id of ids) resultRows.get(id)?.update();
 }
 
 function exportResults(row, rows) {
   const name = `scout-${fold(row.name).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60)}`;
   saveFile(name, tableCsv([["Draw", "#", "Name", "Country", "Home", "UTR", "Class", "Class note", "Committed", "College", "Instagram", "Status", "What changed"],
-    ...rows.map((player) => [`Girls' ${player.draw}`, player.position, player.name, player.country, player.home, player.utr, player.class_year, player.class_note,
+    ...rows.map(current).map((player) => [`Girls' ${player.draw}`, player.position, player.name, player.country, player.home, player.utr, player.class_year, player.class_note,
       player.committed ? "yes" : "no", player.college, player.instagram ? instagramUrl(player.instagram) : "", statusNow(player), whatChanged(player).replace(/[\u2068\u2069]/g, "")])]));
   toast(`${rows.length} rows exported.`);
 }

@@ -96,10 +96,19 @@ label.check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .scout-result { display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .back { justify-self: start; padding-inline: 0; }
 .table-scroll { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
-.scout-result table { width: 100%; min-width: 980px; border-collapse: collapse; font-size: .95rem; overflow-wrap: normal; }
+.scout-result table { width: 100%; min-width: 1320px; border-collapse: separate; border-spacing: 0; font-size: .95rem; overflow-wrap: normal; }
 .scout-result th, .scout-result td { padding: 8px 10px; text-align: left; vertical-align: middle; border-bottom: 1px solid var(--line); }
 .scout-result th { color: var(--soft); font-size: .85rem; }
 .scout-result td .status-select { white-space: nowrap; }
+.scout-result .home-town { display: block; color: var(--soft); font-size: .9rem; }
+.scout-result :is(th, td):nth-child(2) { position: sticky; left: 0; z-index: 1; background: var(--card); min-width: 130px; }
+@media (max-width: 599px) { .scout-result :is(th, td):nth-child(2) { min-width: 0; max-width: 120px; overflow-wrap: anywhere; } }
+.scout-result td .commit { display: inline !important; }
+.scout-result td .name { font-size: 1rem; }
+.scout-result td .utr::before, .scout-result td .class::before { content: none; }
+.scout-result td .ig a { display: inline-block; min-height: 0; padding: 6px 0; border: 0; font-weight: 400; text-decoration: underline; }
+.scout-result td select.status-select { min-width: 165px; }
+.scout-result td .notes textarea { min-width: 180px; }
 
 .tabs, .sides { display: grid; gap: 6px; margin-bottom: 8px; }
 .tabs { grid-template-columns: repeat(4, 1fr); }

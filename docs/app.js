@@ -54,6 +54,7 @@ function start() {
     if (!me) return;
     if (typing) list.drawTyping(ids);
     else list.draw(ids);
+    tournaments.drawPlayers(ids);
   });
   store.checkAccessWith(async () => Boolean(me) && (auth.usingCoachLink() ? checkCoachLink() : checkAccess()));
   auth.whenSessionEnds(() => leave("You have been signed out. Please sign in again."));

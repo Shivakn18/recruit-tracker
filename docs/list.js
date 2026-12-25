@@ -350,14 +350,18 @@ function drawUnsaved() {
 
 // ---------- One row ----------
 
-class Row {
-  constructor(id) {
+export const CELLS = ["name", "sub", "country", "utr", "class", "commit", "ig", "status", "notes", "meta", "edit", "state"];
+
+/** One player on screen, with the status menu, the notes and the Edit button. */
+export class Row {
+  /** cells: given for a row in the table of a scout; otherwise the row is one of the player list. */
+  constructor(id, cells = null) {
     this.id = id;
-    this.node = $("#row-template").content.firstElementChild.cloneNode(true);
+    this.inTable = Boolean(cells);
     this.shown = {}; // the values on screen that came from the database
     this.inputs = {};
-    this.cells = Object.fromEntries(["name", "sub", "country", "utr", "class", "commit", "ig", "status", "notes", "meta", "edit", "state"]
-      .map((name) => [name, $(`.${name}`, this.node)]));
+    if (!cells) this.node = $("#row-template").content.firstElementChild.cloneNode(true);
+    this.cells = cells ?? Object.fromEntries(CELLS.map((name) => [name, $(`.${name}`, this.node)]));
     if (canEdit) this.addControls();
     this.update();
   }
@@ -365,7 +369,7 @@ class Row {
   addControls() {
     const status = el("select", { class: "status-select" }, ...CHOICES.map((s) => el("option", { value: s }, s)));
     status.addEventListener("change", () => {
-      stay.add(this.id);
+      this.keepInView();
       const { value } = status; // setDraft redraws the row, so read the choice first
       if (value !== COMMITTED) setDraft(this.id, "status", value, this.shown.status);
       setDraft(this.id, "committed", value === COMMITTED, this.shown.committed);
@@ -373,7 +377,7 @@ class Row {
     });
     const notes = el("textarea", { rows: 1, maxlength: 2000, placeholder: "Add a note" });
     notes.addEventListener("input", () => {
-      stay.add(this.id);
+      this.keepInView();
       setDraft(this.id, "notes", notes.value, this.shown.notes);
       clearTimeout(this.timer);
       this.timer = setTimeout(() => this.save(), AUTOSAVE_MS);
@@ -391,6 +395,11 @@ class Row {
     this.cells.notes.append(notes);
     this.button = el("button", { type: "button", onclick: () => actions.edit(this.id) }, "Edit");
     this.cells.edit.append(this.button);
+  }
+
+  /** A row edited in the player list stays there until the user looks at something else. */
+  keepInView() {
+    if (!this.inTable) stay.add(this.id);
   }
 
   /** True while this row must not leave the screen. */
@@ -412,7 +421,7 @@ class Row {
     const player = players.get(this.id);
     if (!before || !player || player.gone || before.committed === player.committed) return;
     toast(`${inSentence(player.name)} is now in ${whereIs(player)}.`);
-    if (drafts.has(this.id) || document.activeElement === this.notes) return; // still being edited
+    if (this.inTable || drafts.has(this.id) || document.activeElement === this.notes) return; // in a scout nobody moves
     stay.delete(this.id);
     if (this.node.contains(document.activeElement)) document.activeElement.blur();
     draw([this.id]);
@@ -428,7 +437,7 @@ class Row {
     if (player.college) sub.push(inSentence(player.college));
     if (!player.class_year && player.class_note) sub.push(inSentence(player.class_note));
     setText(cells.sub, sub.join(" · "));
-    const sheet = isSheet(); // there an empty cell stays empty, and the class cell also says what to check
+    const sheet = this.inTable || isSheet(); // there an empty cell stays empty, and the class cell also says what to check
     this.fact("country", player.country, sheet ? "" : "No country");
     this.fact("utr", player.utr === null ? null : showValue("utr", player.utr), sheet ? "" : "No UTR");
     this.fact("class", player.class_year, sheet ? plain(player.class_note ?? "") : "No class");
@@ -448,7 +457,7 @@ class Row {
       cells.status.firstChild.dataset.status = statusOf(player);
       setText(cells.notes, player.notes);
     }
-    this.node.dataset.status = canEdit ? inputs.status.value : statusOf(player); // the colour of the row
+    if (this.node) this.node.dataset.status = canEdit ? inputs.status.value : statusOf(player); // the colour of the row
     this.updateTime();
     this.updateState(player);
   }
@@ -502,7 +511,7 @@ class Row {
     this.cells.ig.replaceChildren(player.instagram
       ? el("a", { href: instagramUrl(player.instagram), target: "_blank", rel: "noopener noreferrer" },
         `@${player.instagram}`, el("span", { class: "visually-hidden" }, " on Instagram, opens a new tab"))
-      : el("span", { class: "none" }, isSheet() ? "" : "No Instagram"));
+      : el("span", { class: "none" }, this.inTable || isSheet() ? "" : "No Instagram"));
   }
 
   /** The line under the row: saving, saved, or what went wrong. */
