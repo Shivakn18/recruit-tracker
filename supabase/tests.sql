@@ -303,7 +303,8 @@ from (values ('name', '''''', '23514'), ('name', '''   ''', '23514'), ('name', '
              ('utr', '''NaN''', '23514'), ('class_year', '1999', '23514'), ('class_year', '2101', '23514'),
              ('class_note', 'repeat(''x'', 501)', '23514'), ('college', 'repeat(''x'', 121)', '23514'),
              ('instagram', '''@handle''', '23514'), ('instagram', '''a/b''', '23514'), ('instagram', 'repeat(''x'', 31)', '23514'),
-             ('status', '''Maybe''', '23514'), ('notes', 'repeat(''x'', 2001)', '23514'), ('notes', 'null', '23502')) as f(c, v, state);
+             ('status', '''Maybe''', '23514'), ('notes', 'repeat(''x'', 2001)', '23514'), ('notes', 'null', '23502'),
+             ('age_group', '''u18''', '23514'), ('age_group', '''''', '23514')) as f(c, v, state);
 
 -- -------------------------------------------------- update and version check ----
 select test.rows('update with the right version', 'editor',
@@ -637,14 +638,15 @@ select test.rows('adds players', 'owner', $q$ insert into public.players (name, 
   values ('Pia Plain', 'USA', 9.5, 2027, 'note', true, 'Example College', 'pia.example', 'Requested', 'Long notes'), ('Pam Protected', null, 1, null, null, false, null, null, 'Texted', ''),
     ('Pat Taken', null, 1, null, null, false, null, null, 'Texted', ''), ('Pol Gone', null, 1, null, null, false, null, null, 'Texted', ''), ('Pru Prior', null, 1, null, null, false, null, null, 'Texted', ''),
     ('Cam Chain', null, 1, null, null, false, null, null, 'Texted', ''), ('Sid A', null, 1, null, null, false, null, null, 'Texted', ''), ('Sue B', null, 1, null, null, false, null, null, 'Texted', '') $q$, 8);
-create table test.saved as select id, name, country, utr, class_year, class_note, committed, college, instagram, status, notes from public.players;
+select test.rows('gives an age group', 'owner', $q$ update public.players set age_group = 'U18' where name = 'Pia Plain' $q$, 1);
+create table test.saved as select id, name, country, utr, class_year, class_note, committed, college, instagram, status, notes, age_group from public.players;
 commit;   -- each request of a link is its own transaction
 select test.rows('edits before the moment', 'anon +undo', $q$ update public.players set notes = 'early' where name = 'Pru Prior' $q$, 1); commit;
 update test.saved set notes = 'early' where name = 'Pru Prior';
 select test.tick();
 create table test.moment as select clock_timestamp() as t;
 select test.tick();
-select test.rows('blanks a player', 'anon +undo', $q$ update public.players set country = null, utr = null, class_year = null, class_note = null, committed = false, college = null, instagram = null, status = 'Wrong', notes = '' where name = 'Pia Plain' $q$, 1); commit;
+select test.rows('blanks a player', 'anon +undo', $q$ update public.players set country = null, utr = null, class_year = null, class_note = null, committed = false, college = null, instagram = null, status = 'Wrong', notes = '', age_group = null where name = 'Pia Plain' $q$, 1); commit;
 select test.rows('and renames it', 'anon +undo', $q$ update public.players set name = 'Blanked' where name = 'Pia Plain' $q$, 1); commit;
 select test.rows('edits a player', 'anon +undo', $q$ update public.players set notes = 'x' where name = 'Pam Protected' $q$, 1); commit;
 select test.rows('edits it afterwards', 'owner', $q$ update public.players set utr = 7 where name = 'Pam Protected' $q$, 1);
@@ -700,6 +702,13 @@ select test.value('unchanged row was not written', 'viewer',
   '2027|check|t|Example College|zoe.example|Texted|Hello|3');
 select test.value('a player listed twice in one file', 'owner',
   $q$ select public.import_players('[{"name": "Dora Double"}, {"name": "dora double", "utr": 5}]') $q$, '{"updated": 1, "inserted": 1, "unchanged": 0}');
+select test.value('import fills an empty age group', 'owner',
+  $q$ select public.import_players('[{"name": "Dora Double", "age_group": "U18"}, {"name": "Una Under", "age_group": "19-21"}]') $q$, '{"updated": 1, "inserted": 1, "unchanged": 0}');
+select test.value('import keeps a filled age group', 'owner',
+  $q$ select public.import_players('[{"name": "Dora Double", "age_group": "19-21"}]') $q$, '{"updated": 0, "inserted": 0, "unchanged": 1}');
+select test.value('age groups after import', 'viewer',
+  $q$ select string_agg(name || '|' || age_group, ' ' order by name) from public.players where age_group is not null $q$, 'Dora Double|U18 Una Under|19-21');
+select test.rows('clears up the age group player', 'owner', $q$ delete from public.players where name = 'Una Under' $q$, 1);
 select test.value('empty import', 'owner', $q$ select public.import_players('[]') $q$, '{"updated": 0, "inserted": 0, "unchanged": 0}');
 
 select test.fails('import rejects ' || w, 'owner',
@@ -714,6 +723,7 @@ from (values
   ('bad committed', '{"name": "A", "committed": "perhaps"}', 'committed%'),
   ('long college', jsonb_build_object('name', 'A', 'college', repeat('x', 121))::text, 'college%'),
   ('bad handle', '{"name": "A", "instagram": "a b"}', 'instagram%'), ('bad status', '{"name": "A", "status": "Maybe"}', 'status%'),
+  ('bad age group', '{"name": "A", "age_group": "18"}', 'age_group%'),
   ('long notes', jsonb_build_object('name', 'A', 'notes', repeat('x', 2001))::text, 'notes%'),
   ('forged updated_by', '{"name": "A", "updated_by": "00000000-0000-4000-8000-000000000003"}', 'unknown column%'),
   ('forged version', '{"name": "A", "version": 7}', 'unknown column%'), ('a non-object', '"A"', 'not a player%')) as f(w, r, m);
@@ -773,7 +783,7 @@ select test.note('exactly the contract''s writable columns: ' || r || ' ' || p,
     (select string_agg(attname, ',' order by attnum) from pg_attribute
      where attrelid = 'public.players'::regclass and attnum > 0 and not attisdropped
        and has_column_privilege(r, attrelid, attnum, p))
-    = 'name,country,utr,class_year,class_note,committed,college,instagram,status,notes', 'catalog')
+    = 'name,country,utr,class_year,class_note,committed,college,instagram,status,notes,age_group', 'catalog')
 from unnest(array['INSERT', 'UPDATE']) as p, unnest(array['anon', 'authenticated']) as r;
 select test.note('function closed to service_role, to anon but for three, fixed search_path: ' || p.proname,
     has_function_privilege('anon', p.oid, 'execute') = (p.proname in ('link_role', 'open_coach_link', 'people_names')) and not has_function_privilege('service_role', p.oid, 'execute')

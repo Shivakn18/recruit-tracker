@@ -131,7 +131,7 @@ export function previewImport({ rows, numbers }, players) {
           + `${countries.join(", ")}. This would add a second player.`);
       }
     } else {
-      const fills = ["class_year", "class_note", "college", "committed", "instagram"]
+      const fills = ["class_year", "class_note", "college", "committed", "instagram", "age_group"]
         .some((field) => row[field] && !player[field]);
       const newUtr = row.utr !== null && row.utr !== undefined && Number(player.utr ?? -1) !== row.utr;
       counts[fills || newUtr ? "updated" : "unchanged"]++;

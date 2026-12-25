@@ -58,6 +58,10 @@ create table if not exists public.players (
   updated_by  uuid                                    -- set by trigger
 );
 
+-- The two tabs of the spreadsheet view. Empty = not sorted into one yet.
+alter table public.players add column if not exists
+  age_group   text constraint players_age_group_check check (age_group in ('U18', '19-21'));
+
 create unique index if not exists players_name_country_key
   on public.players (name_key, (coalesce(country, '')));
 create index if not exists players_updated_at_idx
@@ -442,6 +446,7 @@ declare
   v_instagram  text;
   v_status     text;
   v_notes      text;
+  v_age_group  text;
   cur          public.players%rowtype;
   want         public.players%rowtype;
   n_inserted   int := 0;
@@ -469,7 +474,7 @@ begin
     end if;
     select k into bad_key from jsonb_object_keys(item) as k
       where k <> all (array['name', 'country', 'utr', 'class_year', 'class_note',
-                            'committed', 'college', 'instagram', 'status', 'notes'])
+                            'committed', 'college', 'instagram', 'status', 'notes', 'age_group'])
       limit 1;
     if found then
       raise exception 'Row %: unknown column.', row_no using errcode = '22023';
@@ -518,15 +523,20 @@ begin
     end if;
     v_notes := coalesce(private.import_text(item, 'notes', row_no, 2000), '');
 
+    v_age_group := private.import_text(item, 'age_group', row_no, 30);
+    if v_age_group not in ('U18', '19-21') then
+      raise exception 'Row %: age_group must be U18 or 19-21.', row_no using errcode = '22023';
+    end if;
+
     -- 2. Apply.
     select * into cur from public.players p
       where p.name_key = v_key and coalesce(p.country, '') = coalesce(v_country, '');
 
     if not found then
       insert into public.players
-        (name, country, utr, class_year, class_note, committed, college, instagram, status, notes)
+        (name, country, utr, class_year, class_note, committed, college, instagram, status, notes, age_group)
       values
-        (v_name, v_country, v_utr, v_class_year, v_class_note, v_committed, v_college, v_instagram, v_status, v_notes);
+        (v_name, v_country, v_utr, v_class_year, v_class_note, v_committed, v_college, v_instagram, v_status, v_notes, v_age_group);
       n_inserted := n_inserted + 1;
       continue;
     end if;
@@ -543,13 +553,15 @@ begin
       want.college := coalesce(v_college, cur.college);
     end if;
     want.instagram  := coalesce(cur.instagram, v_instagram);
+    want.age_group  := coalesce(cur.age_group, v_age_group);
 
     if want is not distinct from cur then
       n_unchanged := n_unchanged + 1;
     else
       update public.players p
         set utr = want.utr, class_year = want.class_year, class_note = want.class_note,
-            committed = want.committed, college = want.college, instagram = want.instagram
+            committed = want.committed, college = want.college, instagram = want.instagram,
+            age_group = want.age_group
         where p.id = cur.id;
       n_updated := n_updated + 1;
     end if;
@@ -849,7 +861,8 @@ begin
           set name = old_row.name, country = old_row.country, utr = old_row.utr,
               class_year = old_row.class_year, class_note = old_row.class_note,
               committed = old_row.committed, college = old_row.college,
-              instagram = old_row.instagram, status = old_row.status, notes = old_row.notes
+              instagram = old_row.instagram, status = old_row.status, notes = old_row.notes,
+              age_group = old_row.age_group
           where p.id = t.player_id;
         n_restored := n_restored + 1;
       exception when unique_violation then
@@ -920,9 +933,9 @@ revoke all on sequence public.audit_log_id_seq
 -- that could reveal whether a player exists.
 grant select on public.players to anon, authenticated;
 grant delete on public.players to authenticated;
-grant insert (name, country, utr, class_year, class_note, committed, college, instagram, status, notes)
+grant insert (name, country, utr, class_year, class_note, committed, college, instagram, status, notes, age_group)
   on public.players to anon, authenticated;
-grant update (name, country, utr, class_year, class_note, committed, college, instagram, status, notes)
+grant update (name, country, utr, class_year, class_note, committed, college, instagram, status, notes, age_group)
   on public.players to anon, authenticated;
 grant select on public.members, public.audit_log to authenticated;
 

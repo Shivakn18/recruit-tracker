@@ -154,6 +154,80 @@ span.status-select { display: inline-block; width: auto; padding: 6px 12px; bord
   .state { margin-top: 6px; }
 }
 
+/* The spreadsheet view: the same rows, laid out like the Excel sheet. Always light, like Excel. */
+.interface { display: flex; align-items: center; gap: 6px; font-size: .9rem; color: var(--soft); }
+.interface select { color: var(--ink); }
+.commit, .sheet-head, #sheet-tabs, .sheet-only { display: none !important; }
+#tracker.sheet { max-width: none; height: 100dvh; min-height: 480px; display: flex; flex-direction: column; padding-bottom: 8px; }
+.sheet main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.sheet #tabs, .sheet #sides, .sheet .columns { display: none; }
+.sheet .sheet-only { display: grid !important; }
+.sheet .search { position: static; padding-top: 0; }
+.sheet .filters { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); max-width: 1100px; }
+.sheet summary { padding: 4px 0; }
+.sheet .count { padding: 4px 0; }
+.sheet #grid {
+  --num: 44px; --name: 170px;
+  --cols: var(--num) var(--name) 66px 58px 90px 140px 150px 158px minmax(180px, 1fr) 124px 48px;
+  color-scheme: light; --card: #fff; --ink: #1b2421; --soft: #3f4a46; --line: #c9cfcc; --accent: #0b5a8a; --bad: #8f1d21; --bad-page: #fdecec;
+  position: relative; flex: 1; min-height: 180px; overflow: auto; overflow-anchor: none; background: #fff; color: var(--ink);
+  border: 1px solid #9aa5a0; font: 14px/1.3 Calibri, Carlito, Arial, sans-serif; counter-reset: row;
+}
+.sheet .sheet-head, .sheet .row { grid-template-columns: var(--cols); gap: 0; min-width: 1228px; }
+.sheet .sheet-head { display: grid !important; position: sticky; top: 0; z-index: 3; background: #1F4E78; color: #fff; }
+.sheet-head > * { display: flex; align-items: center; min-height: 32px; padding: 4px 6px; border: 0; border-right: 1px solid #ffffff40; border-radius: 0; background: #1F4E78; color: #fff; font-weight: 700; text-align: left; }
+.sheet-head button:focus-visible { outline-color: #fff; outline-offset: -4px; }
+.sheet-head [data-order="down"]::after { content: "\25BC"; font-size: .7em; margin-left: 4px; }
+.sheet-head [data-order="up"]::after { content: "\25B2"; font-size: .7em; margin-left: 4px; }
+.sheet-head > :first-child, .sheet-head > :nth-child(2) { position: sticky; left: 0; z-index: 1; }
+.sheet-head > :nth-child(2) { left: var(--num); }
+.sheet .list { display: block; }
+.sheet .row {
+  --tone: #D9D9D9; counter-increment: row; background: var(--tone); padding: 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; align-items: stretch; scroll-margin-top: 60px;
+  grid-template-areas: "num who country utr class commit ig status notes meta edit" "state state state state state state state state state state state";
+}
+.sheet .row::before { content: counter(row); grid-area: num; position: sticky; left: 0; z-index: 1; display: grid; place-items: center; background: #eef1f0; color: #56635e; font-size: 12px; border-right: 1px solid var(--line); }
+.sheet .row[data-status="Texted"] { --tone: #C6EFCE; }
+.sheet .row[data-status="Requested"] { --tone: #FFEB9C; }
+.sheet .row[data-status="Already in contact"] { --tone: #BDD7EE; }
+.sheet .row[data-status="Wrong"] { --tone: #FFC7CE; }
+.sheet .row[data-status="Committed"] { --tone: #DCC8F2; }
+.sheet .row > :not(.state) { display: flex; align-items: center; min-width: 0; min-height: 32px; padding: 2px 6px; border-right: 1px solid var(--line); font-size: 14px; }
+.sheet .row > .who { position: sticky; left: var(--num); z-index: 1; background: var(--tone); }
+.sheet .name, .sheet .row > .class, .sheet .row > .commit { display: block !important; align-content: center; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sheet .sub { display: none; }
+.sheet .utr::before, .sheet .class::before { content: none; }
+.sheet .commit { grid-area: commit; }
+.sheet .ig a { display: block; min-height: 0; padding: 0 2px 0 0; border: 0; font-weight: 400; text-decoration: underline; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sheet .row select, .sheet .row textarea, .sheet .row .edit button { min-height: 28px; padding: 3px 4px; font-size: 14px; background: transparent; border-color: transparent; border-radius: 0; color: var(--ink); }
+.sheet .row > .status, .sheet .row > .notes, .sheet .row > .edit { padding: 0; }
+.sheet .row .status-select { width: 100%; height: 100%; font-weight: 600; background: transparent; padding-inline: 6px; }
+.sheet .row > .notes { white-space: pre; overflow: hidden; }
+.sheet .row > .notes:has(textarea) { overflow: visible; }
+.sheet .row span.notes:not(:has(textarea)) { padding: 2px 6px; }
+.sheet .notes textarea { height: 28px; field-sizing: fixed; resize: none; white-space: pre; overflow: hidden; }
+.sheet .notes textarea:focus { height: auto; field-sizing: content; white-space: pre-wrap; overflow: auto; background: #fff; }
+.sheet .notes textarea::placeholder { color: transparent; }
+.sheet .notes textarea:focus::placeholder { color: #56635e; }
+.sheet .row select:hover, .sheet .row textarea:hover, .sheet .row .edit button:hover { border-color: #6b7772; }
+.sheet .row .edit button { width: 100%; text-decoration: underline; }
+.sheet .row > .meta { display: block; align-content: center; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sheet .row > .state { position: sticky; left: 0; width: min(100%, calc(100vw - 40px)); margin: 0; padding: 4px 8px; background: #fff; font-size: 14px; }
+.sheet .row > .state.bad { background: var(--bad-page); border-radius: 0; }
+.sheet #more { margin: 8px; }
+.sheet .empty { padding: 16px; position: sticky; left: 0; }
+.sheet #sheet-tabs { display: flex !important; gap: 2px; overflow-x: auto; flex: none; }
+#sheet-tabs button { min-height: 40px; padding: 6px 18px; border-radius: 0 0 6px 6px; border-top: 0; white-space: nowrap; }
+#sheet-tabs .n { color: var(--soft); font-size: .85rem; }
+#sheet-tabs [aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
+@media (max-width: 599px) { .sheet #grid { --num: 34px; --name: 130px; } .sheet .search { padding-bottom: 0; } }
+/* iPhones zoom the page on smaller text. */
+@media (pointer: coarse) {
+  .sheet .row select, .sheet .row textarea { font-size: 16px; }
+  .sheet .notes textarea { height: 40px; padding-block: 9px; }
+  .sheet .row > :not(.state), .sheet .row select, .sheet .row textarea, .sheet .row .edit button { min-height: 40px; }
+}
+
 /* Windows */
 dialog { width: min(440px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
 dialog.wide { width: min(640px, calc(100vw - 24px)); }

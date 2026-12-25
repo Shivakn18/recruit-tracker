@@ -103,6 +103,12 @@
       <h1 class="app-name">Recruit Tracker</h1>
       <span id="live" class="muted"></span>
       <span id="link-name" hidden></span>
+      <label class="interface">View
+        <select id="interface">
+          <option value="lists">Class lists</option>
+          <option value="sheet">Spreadsheet</option>
+        </select>
+      </label>
       <button type="button" id="add-player" class="primary" hidden>Add player</button>
       <div class="menu">
         <button type="button" id="menu-button" aria-expanded="false" aria-controls="menu-items">Menu</button>
@@ -132,6 +138,10 @@
         <summary>Filter and sort<span id="filters-on"></span></summary>
         <div class="filters">
           <label>Status <select id="filter-status"></select></label>
+          <label class="sheet-only">Players from
+            <select id="filter-from"><option value="">Anywhere</option><option>International</option><option>American</option></select>
+          </label>
+          <label class="sheet-only">Class <select id="filter-class"><option value="">Any</option></select></label>
           <label>UTR from <input id="filter-min" type="number" inputmode="decimal" min="0" max="16.5" step="0.01"></label>
           <label>UTR to <input id="filter-max" type="number" inputmode="decimal" min="0" max="16.5" step="0.01"></label>
           <label>Sort by
@@ -139,6 +149,9 @@
               <option value="utr-desc">UTR, highest first</option>
               <option value="utr-asc">UTR, lowest first</option>
               <option value="name">Name, A to Z</option>
+              <option value="country">Country, A to Z</option>
+              <option value="class">Class, earliest first</option>
+              <option value="status">Status</option>
             </select>
           </label>
           <button type="button" id="filters-clear">Clear</button>
@@ -147,12 +160,25 @@
 
       <div id="unsaved" class="unsaved" role="alert" hidden></div>
       <h2 id="count" class="count" aria-live="polite"></h2>
+      <div id="grid">
+      <div class="sheet-head">
+        <span></span>
+        <button type="button" data-sort="name">Name</button>
+        <button type="button" data-sort="country">Country</button>
+        <button type="button" data-sort="utr-desc utr-asc">UTR</button>
+        <button type="button" data-sort="class">Class</button>
+        <span>Commitment</span><span>Instagram</span>
+        <button type="button" data-sort="status">Status</button>
+        <span>Notes</span><span>Last change</span><span></span>
+      </div>
       <div class="columns" aria-hidden="true">
         <span>Name</span><span>Country</span><span>UTR</span><span>Class</span><span>Instagram</span><span>Status</span><span>Notes</span><span>Last change</span><span></span>
       </div>
       <ul id="list" class="list"></ul>
       <button type="button" id="more" hidden></button>
       <div id="empty" class="empty" hidden></div>
+      </div>
+      <nav id="sheet-tabs" aria-label="Sheet"></nav>
     </main>
   </div>
 
@@ -165,6 +191,7 @@
     <span class="country"></span>
     <span class="utr"></span>
     <span class="class"></span>
+    <span class="commit"></span>
     <span class="ig"></span>
     <span class="status"></span>
     <span class="notes"></span>

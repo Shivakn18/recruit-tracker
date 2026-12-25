@@ -8,7 +8,13 @@ export const statusOf = (player) => (player.committed ? COMMITTED : player.statu
 
 export const TABS = ["2026", "2027", "2028", "2029", "2030+", "Committed", "Older", "Needs check"];
 export const SIDES = ["International", "American"];
-export const FIELDS = ["name", "country", "utr", "class_year", "class_note", "committed", "college", "instagram", "status", "notes"];
+export const FIELDS = ["name", "country", "utr", "class_year", "age_group", "class_note", "committed", "college", "instagram", "status", "notes"];
+
+/** The tabs of the spreadsheet view. Like the lists, each player is in exactly one. */
+export const AGE_GROUPS = ["U18", "19-21"];
+export const NO_GROUP = "No age group";
+export const SHEETS = [...AGE_GROUPS, COMMITTED, NO_GROUP];
+export const sheetOf = (player) => (player.committed ? COMMITTED : player.age_group ?? NO_GROUP);
 
 export function tabOf(player) {
   if (player.committed) return "Committed";
@@ -71,6 +77,11 @@ export function readPlayer(text) {
       if (!/^20\d\d$|^2100$/.test(v)) errors.class_year = "Use a 4-digit year, like 2028, or leave it empty.";
       return Number(v);
     },
+    age_group(v) {
+      const group = AGE_GROUPS.find((g) => g.toLowerCase() === v.toLowerCase());
+      if (v && !group) errors.age_group = `Age group must be one of: ${AGE_GROUPS.join(", ")}.`;
+      return group ?? null;
+    },
     class_note: (v) => limited("class_note", v, 500) || null,
     college: (v) => limited("college", v, 120) || null,
     notes: (v) => limited("notes", v, 2000),
@@ -101,7 +112,7 @@ export function readPlayer(text) {
 }
 
 export const LABELS = {
-  name: "Name", country: "Country", utr: "UTR", class_year: "Class", class_note: "Class note",
+  name: "Name", country: "Country", utr: "UTR", class_year: "Class", age_group: "Age group", class_note: "Class note",
   committed: "Committed", college: "College", instagram: "Instagram", status: "Status", notes: "Notes",
 };
 

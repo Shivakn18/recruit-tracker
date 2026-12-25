@@ -31,6 +31,7 @@ Agents edit only their own files. Contract problem: report it, do not change the
 | committed | boolean not null default false |
 | college | text <=120, null ok |
 | instagram | text null, handle without @, `^[A-Za-z0-9._]{1,30}$` |
+| age_group | text, `U18` or `19-21`, empty = not sorted yet (tab of the spreadsheet view) |
 | status | text not null default 'Not texted', one of: Not texted, Texted, Requested, Already in contact, Wrong |
 | notes | text not null default '', <=2000 |
 | version | int not null default 1, +1 by trigger on update |
@@ -45,13 +46,13 @@ Unique (name_key, coalesce(country,'')).
 Access:
 - RLS enabled and forced where it does not break the definer functions. `anon` has no privilege on any table or function. Explicitly revoke Supabase's default grants, then grant the minimum.
 - Every policy requires an ACTIVE member AND a session with `aal = 'aal2'` (authenticator code entered). Helper functions live in schema `private`, SECURITY DEFINER, `set search_path = ''`, fully qualified names.
-- players: select = any member; insert, update = editor/owner; delete = owner. Column-level grants: clients may write only name, country, utr, class_year, class_note, committed, college, instagram, status, notes.
+- players: select = any member; insert, update = editor/owner; delete = owner. Column-level grants: clients may write only name, country, utr, class_year, class_note, committed, college, instagram, status, notes, age_group.
 - members: select = any member. No direct writes.
 - audit_log: select = owner. Nobody can update or delete it through the API.
 - Deactivating a member takes effect on the next request, since the check reads the table live.
 
 RPCs in `public` (each checks owner + aal2 itself, granted to `authenticated` only):
-- `import_players(rows jsonb) returns jsonb {inserted, updated, unchanged}`: max 2,000 rows, keys = client-writable columns. New key => insert. Existing => update utr when given, and fill class_year/class_note/college/committed/instagram only where currently empty/false. NEVER overwrite status, notes or a filled value. Validates all rows; any bad row aborts all with its row number.
+- `import_players(rows jsonb) returns jsonb {inserted, updated, unchanged}`: max 2,000 rows, keys = client-writable columns. New key => insert. Existing => update utr when given, and fill class_year/class_note/college/committed/instagram/age_group only where currently empty/false. NEVER overwrite status, notes or a filled value. Validates all rows; any bad row aborts all with its row number.
 - `add_member(member_email text, member_name text, member_role text) returns void`: the auth user must already exist.
 - `set_member(member_id uuid, member_role text, member_active boolean) returns void`: the last active owner cannot be demoted or deactivated.
 Bootstrap: a commented statement at the end of schema.sql that the owner runs once in the SQL editor to make themselves the first owner.
@@ -71,6 +72,7 @@ Tabs: `2026` `2027` `2028` `2029` `2030+` `Committed` `Older` `Needs check`, wit
 Inside EVERY tab: International / American buttons with counts (American = country USA). Remember tab and side for the visit.
 Tools: name search (accent-insensitive), status filter, UTR min/max, sort by UTR or name. Search has an "All tabs" option.
 Row: name, country, UTR, class, college (Committed), Instagram link (https://www.instagram.com/<handle>/), status select in color, notes, "updated by, when". class_note shows in Needs check. Edit dialog for all fields; add player; owner only: delete (with confirm), Import CSV (preview counts, then RPC), Export CSV, People (list/add/role/deactivate), History (audit log). Viewers see no edit controls.
+Second interface: View > Spreadsheet (remembered on the device). Same rows, saving and filters, laid out like the Excel sheet: tabs `U18` `19-21` (players still available), `Committed`, and `No age group` when needed; whole row in the status color; headings sort; Status and Notes editable in the cells, the rest through Edit. Always light.
 Status colors: Texted #C6EFCE, Requested #FFEB9C, Already in contact #BDD7EE, Wrong #FFC7CE, Not texted #D9D9D9, Committed #DCC8F2, dark text on all.
 "Committed" in the status menu and filter is not a stored status: choosing it sets `committed`, which moves the player to the Committed tab. The contact status stays stored underneath; choosing another status clears `committed`.
 Works well at 375 px wide (rows become cards) and on desktop; keyboard and screen-reader usable; light and dark. Plain calm styling, name in config: "Recruit Tracker". No school logo or branding.
@@ -81,7 +83,7 @@ If config.js still has placeholders show "Not set up yet".
 connect-src: ships with `https://*.supabase.co`; SETUP tells the owner to narrow it to their project. For local tests the mock server rewrites config.js and the CSP while serving; files in docs/ carry no test switch.
 
 ## CSV (import and export), UTF-8 with header
-`name,country,utr,class_year,class_note,committed,college,instagram,status,notes`
+`name,country,utr,class_year,age_group,class_note,committed,college,instagram,status,notes`
 committed = yes/no; instagram exported as the full https URL, import accepts URL, @handle or handle.
 
 ## Workbook conversion

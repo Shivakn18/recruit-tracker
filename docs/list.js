@@ -1,13 +1,21 @@
 // The player list: tabs, sides, search, filters and the rows.
 import { $, el, setText, toast } from "./dom.js";
-import { TABS, SIDES, CHOICES, COMMITTED, LABELS, statusOf, tabOf, sideOf, foldName, instagramUrl, showValue, plain, inSentence } from "./players.js";
+import { TABS, SIDES, CHOICES, COMMITTED, LABELS, AGE_GROUPS, NO_GROUP, SHEETS, statusOf, sheetOf, tabOf, sideOf, foldName, instagramUrl, showValue, plain, inSentence } from "./players.js";
 import { players, nameOf, drafts, setDraft, dropDraft, keepMine, saveDrafts } from "./store.js";
 
 const VIEW_KEY = "rt.view"; // only the tab and side, never player data
+const INTERFACE_KEY = "rt.interface"; // which of the two interfaces; stays on this device
 const AUTOSAVE_MS = 3000;
 const CHUNK = 250;
 
-const view = { tab: "2027", side: "International", limit: CHUNK };
+const view = { interface: "lists", tab: "2027", side: "International", sheet: AGE_GROUPS[0], limit: CHUNK };
+const isSheet = () => view.interface === "sheet";
+/** The tabs a player is under in the interface on screen, and the ones chosen there. */
+const placeOf = (player) => (isSheet() ? [sheetOf(player)] : [tabOf(player), sideOf(player)]);
+const placeChosen = () => (isSheet() ? [view.sheet] : [view.tab, view.side]);
+export const whereIs = (player) => placeOf(player).join(", ");
+/** The age group for a player added from the sheet on screen. */
+export const openAgeGroup = () => (isSheet() && AGE_GROUPS.includes(view.sheet) ? view.sheet : null);
 const rows = new Map(); // id -> Row, for every row drawn so far
 const stay = new Set(); // rows just edited here; they stay in view until the user changes the view
 let canEdit = false;
@@ -19,13 +27,34 @@ export function setUp(callbacks) {
     const saved = JSON.parse(sessionStorage.getItem(VIEW_KEY));
     if (TABS.includes(saved?.tab)) view.tab = saved.tab;
     if (SIDES.includes(saved?.side)) view.side = saved.side;
+    if (SHEETS.includes(saved?.sheet)) view.sheet = saved.sheet;
   } catch { /* first visit */ }
+  try {
+    if (localStorage.getItem(INTERFACE_KEY) === "sheet") view.interface = "sheet";
+  } catch { /* storage is switched off */ }
+  $("#interface").value = view.interface;
+  $("#tracker").classList.toggle("sheet", isSheet());
+  $("#interface").addEventListener("change", () => showInterface($("#interface").value));
 
   for (const tab of TABS) $("#tabs").append(switchButton(tab, () => choose({ tab })));
   for (const side of SIDES) $("#sides").append(switchButton(side, () => choose({ side })));
+  for (const sheet of SHEETS) $("#sheet-tabs").append(switchButton(sheet, () => choose({ sheet })));
+  for (const button of document.querySelectorAll(".sheet-head button")) {
+    button.addEventListener("click", () => {
+      const orders = button.dataset.sort.split(" ");
+      $("#sort").value = orders[(orders.indexOf($("#sort").value) + 1) % orders.length];
+      redraw();
+    });
+  }
+  $("#grid").addEventListener("scroll", () => {
+    const grid = $("#grid");
+    if (!isSheet() || $("#more").hidden || grid.scrollHeight - grid.scrollTop - grid.clientHeight > 800) return;
+    view.limit += CHUNK;
+    draw([]);
+  }, { passive: true });
   $("#filter-status").append(el("option", { value: "" }, "Any"), ...CHOICES.map((s) => el("option", { value: s }, s)));
 
-  for (const id of ["search", "search-all", "filter-status", "filter-min", "filter-max", "sort"]) {
+  for (const id of ["search", "search-all", "filter-status", "filter-from", "filter-class", "filter-min", "filter-max", "sort"]) {
     $(`#${id}`).addEventListener("input", redraw);
   }
   $("#filters-clear").addEventListener("click", clearFilters);
@@ -35,7 +64,7 @@ export function setUp(callbacks) {
     draw();
     $("#list").children[next]?.querySelector("a, button, select")?.focus();
   });
-  if (matchMedia("(min-width: 900px)").matches) $("#filters").open = true;
+  $("#filters").open = filtersStartOpen();
 }
 
 function switchButton(name, onclick) {
@@ -46,12 +75,26 @@ function switchButton(name, onclick) {
 function choose(change) {
   Object.assign(view, change);
   $("#search-all").checked = false;
-  sessionStorage.setItem(VIEW_KEY, JSON.stringify({ tab: view.tab, side: view.side }));
+  sessionStorage.setItem(VIEW_KEY, JSON.stringify({ tab: view.tab, side: view.side, sheet: view.sheet }));
+  redraw();
+}
+
+/** The spreadsheet starts with more room for its rows; its headings sort as well. */
+const filtersStartOpen = () => !isSheet() && matchMedia("(min-width: 900px)").matches;
+
+/** Changes between the class lists and the spreadsheet. Unsaved text lives in the drafts, so it comes along. */
+function showInterface(name) {
+  view.interface = name;
+  try { localStorage.setItem(INTERFACE_KEY, name); } catch { /* storage is switched off */ }
+  $("#tracker").classList.toggle("sheet", isSheet());
+  $("#filters").open = filtersStartOpen();
+  rows.clear();
+  $("#list").replaceChildren();
   redraw();
 }
 
 function emptyFilters() {
-  for (const id of ["search", "filter-status", "filter-min", "filter-max"]) $(`#${id}`).value = "";
+  for (const id of ["search", "filter-status", "filter-from", "filter-class", "filter-min", "filter-max"]) $(`#${id}`).value = "";
   $("#search-all").checked = false;
 }
 
@@ -65,6 +108,7 @@ function clearFilters() {
 function redraw() {
   stay.clear();
   view.limit = CHUNK;
+  $("#grid").scrollTop = 0;
   draw();
 }
 
@@ -96,7 +140,7 @@ function goTo(id) {
   const player = players.get(id);
   if (!player) return;
   emptyFilters();
-  choose({ tab: tabOf(player), side: sideOf(player) });
+  choose(isSheet() ? { sheet: sheetOf(player) } : { tab: tabOf(player), side: sideOf(player) });
   while (!rows.get(id)?.node.isConnected && view.limit < players.size) { view.limit += CHUNK; draw(); }
   const row = rows.get(id);
   row?.node.scrollIntoView({ block: "center" });
@@ -111,6 +155,8 @@ function filters() {
     text: foldName($("#search").value),
     all: $("#search-all").checked,
     status: $("#filter-status").value,
+    from: isSheet() ? $("#filter-from").value : "",
+    year: isSheet() ? $("#filter-class").value : "",
     min: number("#filter-min"),
     max: number("#filter-max"),
   };
@@ -122,6 +168,8 @@ function matches(player, f) {
     if (!f.text.split(" ").every((word) => name.includes(word))) return false;
   }
   if (f.status && statusOf(player) !== f.status) return false;
+  if (f.from && sideOf(player) !== f.from) return false;
+  if (f.year && (f.year === "none" ? player.class_year : String(player.class_year) !== f.year)) return false;
   if (f.min !== null && !(player.utr !== null && player.utr >= f.min)) return false;
   if (f.max !== null && !(player.utr !== null && player.utr <= f.max)) return false;
   return true;
@@ -130,6 +178,9 @@ function matches(player, f) {
 const byName = new Intl.Collator("en", { sensitivity: "base" }).compare;
 const SORTS = {
   name: (a, b) => byName(a.name, b.name),
+  country: (a, b) => byName(a.country ?? "~", b.country ?? "~") || byName(a.name, b.name),
+  class: (a, b) => (a.class_year ?? 9999) - (b.class_year ?? 9999) || byName(a.name, b.name),
+  status: (a, b) => CHOICES.indexOf(statusOf(a)) - CHOICES.indexOf(statusOf(b)) || byName(a.name, b.name),
   "utr-desc": (a, b) => (b.utr ?? -1) - (a.utr ?? -1) || byName(a.name, b.name),
   "utr-asc": (a, b) => (a.utr ?? 99) - (b.utr ?? 99) || byName(a.name, b.name),
 };
@@ -144,17 +195,19 @@ const playersText = (n) => (n === 1 ? "1 player" : `${n} players`);
 export function draw(changedIds = null) {
   const f = filters();
   const counts = {};
+  const wanted = placeChosen();
+  const years = new Set();
   const chosen = [];
   let elsewhere = 0;
   let here = 0;
 
   for (const player of players.values()) {
-    const tab = tabOf(player);
-    const side = sideOf(player);
-    const inView = f.all || (tab === view.tab && side === view.side);
+    const [tab, side] = placeOf(player);
+    const inView = f.all || (tab === wanted[0] && side === wanted[1]);
+    if (player.class_year) years.add(player.class_year);
     if (!player.gone) {
       counts[tab] = (counts[tab] ?? 0) + 1;
-      if (tab === view.tab) counts[side] = (counts[side] ?? 0) + 1;
+      if (side && tab === wanted[0]) counts[side] = (counts[side] ?? 0) + 1;
       if (inView) here++;
     }
     const row = rows.get(player.id);
@@ -165,16 +218,23 @@ export function draw(changedIds = null) {
   }
   for (const id of rows.keys()) if (!players.has(id)) rows.delete(id);
 
-  for (const button of document.querySelectorAll("#tabs button, #sides button")) {
+  for (const button of document.querySelectorAll("#tabs button, #sides button, #sheet-tabs button")) {
     const { name } = button.dataset;
     setText($(".n", button), String(counts[name] ?? 0));
-    button.setAttribute("aria-pressed", String(!f.all && (name === view.tab || name === view.side)));
+    button.setAttribute("aria-pressed", String(!f.all && wanted.includes(name)));
+    if (name === NO_GROUP) button.hidden = !counts[name] && !wanted.includes(name);
+  }
+
+  drawYears(years);
+  for (const button of document.querySelectorAll(".sheet-head button")) {
+    const order = button.dataset.sort.split(" ").includes($("#sort").value) ? $("#sort").value : "";
+    button.dataset.order = order && (order.endsWith("desc") ? "down" : "up");
   }
 
   chosen.sort(SORTS[$("#sort").value]);
   const shown = chosen.slice(0, view.limit);
-  const place = f.all ? "all tabs" : `${view.tab}, ${view.side}`;
-  const filtering = Boolean(f.status) || f.min !== null || f.max !== null;
+  const place = f.all ? "all tabs" : wanted.join(", ");
+  const filtering = Boolean(f.status || f.from || f.year) || f.min !== null || f.max !== null;
 
   const change = () => {
     const nodes = shown.map((player) => {
@@ -194,6 +254,18 @@ export function draw(changedIds = null) {
   };
   if (changedIds) keepPlace(change);
   else change();
+}
+
+/** The years to filter on: those that players really have. */
+function drawYears(years) {
+  const select = $("#filter-class");
+  const wanted = [...years].sort().map(String);
+  if (select.dataset.key === wanted.join()) return;
+  select.dataset.key = wanted.join();
+  const { value } = select;
+  select.replaceChildren(el("option", { value: "" }, "Any"), ...wanted.map((year) => el("option", { value: year }, year)),
+    el("option", { value: "none" }, "Needs check"));
+  select.value = value === "none" || wanted.includes(value) ? value : "";
 }
 
 /** Only unsaved text changed: redraw just those rows. */
@@ -249,20 +321,22 @@ function place(list, nodes, cursor, end = null) {
 /** Runs `change` and then scrolls so that the row in use, or the top one on screen, has not moved. */
 function keepPlace(change) {
   const top = (node) => node.getBoundingClientRect().top;
+  const grid = $("#grid"); // the spreadsheet scrolls inside its own box, the lists with the page
+  const area = isSheet() ? grid.getBoundingClientRect() : { top: 0, bottom: innerHeight };
   const onScreen = (node) => {
     const box = node.getBoundingClientRect();
-    return box.bottom > 0 && box.top < innerHeight;
+    return box.bottom > area.top && box.top < area.bottom;
   };
   const children = [...$("#list").children];
   const focused = children.find((node) => node.contains(document.activeElement) && onScreen(node));
-  const scrolled = $("#list").getBoundingClientRect().top < 0;
+  const scrolled = isSheet() ? grid.scrollTop > 0 : $("#list").getBoundingClientRect().top < 0;
   const anchors = [focused, ...(scrolled ? children.filter(onScreen) : [])].filter(Boolean)
     .map((node) => [node, top(node)]);
   change();
   const anchor = anchors.find(([node]) => node.isConnected);
   if (!anchor) return;
   const moved = top(anchor[0]) - anchor[1];
-  if (Math.abs(moved) >= 1) window.scrollBy({ top: moved, behavior: "instant" });
+  if (Math.abs(moved) >= 1) (isSheet() ? grid : window).scrollBy({ top: moved, behavior: "instant" });
 }
 
 /** A line above the list that names players with unsaved text, wherever they are. */
@@ -289,7 +363,7 @@ class Row {
     this.node = $("#row-template").content.firstElementChild.cloneNode(true);
     this.shown = {}; // the values on screen that came from the database
     this.inputs = {};
-    this.cells = Object.fromEntries(["name", "sub", "country", "utr", "class", "ig", "status", "notes", "meta", "edit", "state"]
+    this.cells = Object.fromEntries(["name", "sub", "country", "utr", "class", "commit", "ig", "status", "notes", "meta", "edit", "state"]
       .map((name) => [name, $(`.${name}`, this.node)]));
     if (canEdit) this.addControls();
     this.update();
@@ -344,7 +418,7 @@ class Row {
   moveIfNeeded(before) {
     const player = players.get(this.id);
     if (!before || !player || player.gone || before.committed === player.committed) return;
-    toast(`${inSentence(player.name)} is now in ${tabOf(player)}, ${sideOf(player)}.`);
+    toast(`${inSentence(player.name)} is now in ${whereIs(player)}.`);
     if (drafts.has(this.id) || document.activeElement === this.notes) return; // still being edited
     stay.delete(this.id);
     if (this.node.contains(document.activeElement)) document.activeElement.blur();
@@ -361,9 +435,12 @@ class Row {
     if (player.college) sub.push(inSentence(player.college));
     if (!player.class_year && player.class_note) sub.push(inSentence(player.class_note));
     setText(cells.sub, sub.join(" · "));
-    this.fact("country", player.country, "No country");
-    this.fact("utr", player.utr === null ? null : showValue("utr", player.utr), "No UTR");
-    this.fact("class", player.class_year, "No class");
+    const sheet = isSheet(); // there an empty cell stays empty, and the class cell also says what to check
+    this.fact("country", player.country, sheet ? "" : "No country");
+    this.fact("utr", player.utr === null ? null : showValue("utr", player.utr), sheet ? "" : "No UTR");
+    this.fact("class", player.class_year, sheet ? plain(player.class_note ?? "") : "No class");
+    setText(cells.commit, !player.committed ? "No" : player.college ? `Yes - ${plain(player.college)}` : "Yes");
+    if (sheet) for (const cell of [cells.name, cells.class, cells.commit]) cell.title = cell.textContent;
     this.updateInstagram(player);
     if (canEdit) {
       this.updateStatus(player);
@@ -378,6 +455,7 @@ class Row {
       cells.status.firstChild.dataset.status = statusOf(player);
       setText(cells.notes, player.notes);
     }
+    this.node.dataset.status = canEdit ? inputs.status.value : statusOf(player); // the colour of the row
     this.updateTime();
     this.updateState(player);
   }
@@ -431,7 +509,7 @@ class Row {
     this.cells.ig.replaceChildren(player.instagram
       ? el("a", { href: instagramUrl(player.instagram), target: "_blank", rel: "noopener noreferrer" },
         `@${player.instagram}`, el("span", { class: "visually-hidden" }, " on Instagram, opens a new tab"))
-      : el("span", { class: "none" }, "No Instagram"));
+      : el("span", { class: "none" }, isSheet() ? "" : "No Instagram"));
   }
 
   /** The line under the row: saving, saved, or what went wrong. */

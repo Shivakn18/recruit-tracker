@@ -67,7 +67,8 @@ LINK_CHANGES_PER_HOUR = 300
 MAX_BODY = 8 * 1024 * 1024
 
 WRITABLE = ("name", "country", "utr", "class_year", "class_note", "committed",
-            "college", "instagram", "status", "notes")
+            "college", "instagram", "status", "notes", "age_group")
+AGE_GROUPS = ("U18", "19-21")
 STATUSES = ("Not texted", "Texted", "Requested", "Already in contact", "Wrong")
 ROLES = ("owner", "editor", "viewer")
 COLUMNS = {
@@ -184,7 +185,8 @@ def invented_players():
                 "college": f"{word()} College" if committed and index % 20 else None,
                 "instagram": f"mock_{len(players)}.test" if index % 2 else None,
                 "status": rng.choice(STATUSES) if index % 2 else "Not texted",
-                "notes": "Invented note." if index % 9 == 0 else ""})
+                "notes": "Invented note." if index % 9 == 0 else "",
+                "age_group": None if index % 30 == 11 else AGE_GROUPS[index // 2 % 2]})
     hostile = (
         ("<img src=x onerror=alert(1)>", "<b>bold</b> <script>alert(2)</script>"),
         ("<script>document.title='broken'</script>", "</td></tr></table>"),
@@ -202,7 +204,7 @@ def invented_players():
             "name": name, "country": "USA" if index % 2 else "ESP", "utr": 16.5 if index % 2 else 0,
             "class_year": (2026, 2027, None)[index % 3], "class_note": None if index % 3 < 2 else note[:500],
             "committed": index % 4 == 3, "college": name if index % 4 == 3 else None,
-            "instagram": None, "status": STATUSES[index % 5], "notes": note})
+            "instagram": None, "status": STATUSES[index % 5], "notes": note, "age_group": AGE_GROUPS[index % 2]})
     return players
 
 
@@ -350,7 +352,8 @@ class Store:
         """Insert or update one row with the database's checks and triggers."""
         row = dict(old) if old else {"id": str(uuid.uuid4()), "name": None, "name_key": "", "country": None,
                                      "utr": None, "class_year": None, "class_note": None, "committed": False,
-                                     "college": None, "instagram": None, "status": "Not texted", "notes": ""}
+                                     "college": None, "instagram": None, "status": "Not texted", "notes": "",
+                                     "age_group": None}
         row.update(values)
         check_player(row)
         row["name_key"] = name_key(row["name"])
@@ -376,7 +379,7 @@ def check_player(row):
     for column in ("name", "committed", "status", "notes"):
         if row[column] is None:
             raise data_error(400, "23502", f'null value in column "{column}" of relation "players" violates not-null constraint')
-    for column in ("name", "country", "class_note", "college", "instagram", "status", "notes"):
+    for column in ("name", "country", "class_note", "college", "instagram", "status", "notes", "age_group"):
         if row[column] is not None and not isinstance(row[column], str):
             row[column] = json.dumps(row[column])
         if "\x00" in (row[column] or ""):
@@ -409,6 +412,8 @@ def check_player(row):
         raise broken("instagram")
     if row["status"] not in STATUSES:
         raise broken("status")
+    if row["age_group"] not in (None, *AGE_GROUPS):
+        raise broken("age_group")
 
 
 def import_row(item, number):
@@ -458,6 +463,9 @@ def import_row(item, number):
     if row["status"] not in STATUSES:
         raise fail("status is not one of the allowed values.")
     row["notes"] = words("notes", 2000) or ""
+    row["age_group"] = words("age_group", 30)
+    if row["age_group"] not in (None, *AGE_GROUPS):
+        raise fail("age_group must be U18 or 19-21.")
     return row
 
 
@@ -1078,7 +1086,7 @@ class Handler(BaseHTTPRequestHandler):
                 want = {}
                 if row["utr"] is not None:
                     want["utr"] = row["utr"]
-                for column in ("class_year", "class_note", "college", "committed", "instagram"):
+                for column in ("class_year", "class_note", "college", "committed", "instagram", "age_group"):
                     if not old[column] and row[column]:
                         want[column] = row[column]
                 if any(old[c] != v for c, v in want.items()):

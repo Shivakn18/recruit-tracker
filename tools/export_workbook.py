@@ -28,9 +28,10 @@ OUTPUT = FOLDER / "website-import.csv"
 HEADERS = ("Name", "Country", "UTR Singles", "Graduating Year",
            "Commitment Status", "Instagram", "Status")
 COLUMNS = ("name", "country", "utr", "class_year", "class_note", "committed",
-           "college", "instagram", "status", "notes")
+           "college", "instagram", "status", "notes", "age_group")
 STATUSES = {s.lower(): s for s in
             ("Not texted", "Texted", "Requested", "Already in contact", "Wrong")}
+AGE_GROUPS = ("U18", "19-21")
 COUNTRY = re.compile(r"[A-Z]{3}")
 HANDLE = re.compile(r"[A-Za-z0-9._]{1,30}")
 INSTAGRAM_URL = re.compile(
@@ -133,6 +134,12 @@ def convert(cells):
     return row
 
 
+def age_group_of(tab):
+    """The tab names end in the ages, like "10-11 UTR 19-21" or "9.5-10.5 utr u18"."""
+    found = [group for group in AGE_GROUPS if tab.strip().lower().endswith(group.lower())]
+    return found[0] if found else ""
+
+
 def read_workbook(path):
     """Return ({tab: row count}, rows, Counter of things worth reporting)."""
     import openpyxl
@@ -156,6 +163,7 @@ def read_workbook(path):
                 except RowError as error:
                     problems.append(f"{where}: {error}")
                     continue
+                row["age_group"] = age_group_of(sheet.title)
                 key = (name_key(row["name"]), row["country"])
                 notes["duplicate"] += key in seen
                 seen.add(key)

@@ -1,6 +1,7 @@
 // The windows: edit/add player, import, export, people and history.
 import { $, el, ask, onSubmit, openDialog, toast } from "./dom.js";
-import { FIELDS, LABELS, inSentence, STATUSES, CHOICES, COMMITTED, TABS, readPlayer, showValue, tabOf, sideOf } from "./players.js";
+import { FIELDS, LABELS, inSentence, STATUSES, CHOICES, COMMITTED, AGE_GROUPS, TABS, readPlayer, showValue, tabOf } from "./players.js";
+import { whereIs, openAgeGroup } from "./list.js";
 import * as store from "./store.js";
 import * as api from "./api.js";
 import { changePassword, coachLinkAddress } from "./auth.js";
@@ -22,6 +23,7 @@ const INPUTS = {
   country: () => el("input", { maxlength: 3, placeholder: "USA", autocapitalize: "characters", autocomplete: "off" }),
   utr: () => el("input", { inputmode: "decimal", placeholder: "9.75", autocomplete: "off" }),
   class_year: () => el("input", { inputmode: "numeric", maxlength: 4, placeholder: "2028", autocomplete: "off" }),
+  age_group: () => el("select", {}, el("option", { value: "" }, "Not set"), ...AGE_GROUPS.map((g) => el("option", { value: g }, g))),
   class_note: () => el("input", { maxlength: 500, autocomplete: "off" }),
   committed: () => el("input", { type: "checkbox" }),
   college: () => el("input", { maxlength: 120, autocomplete: "off" }),
@@ -29,11 +31,11 @@ const INPUTS = {
   status: () => el("select", {}, ...CHOICES.map((s) => el("option", { value: s }, s))),
   notes: () => el("textarea", { rows: 4, maxlength: 2000 }),
 };
-const HINTS = { country: "3 letters", class_year: "year", class_note: "why the class needs checking" };
+const HINTS = { country: "3 letters", class_year: "year", class_note: "why the class needs checking", age_group: "tab in the spreadsheet view" };
 
 /** Opens the form for a player, or an empty one to add a player. */
 export function openPlayer(id, { isOwner, onSaved }) {
-  const player = id ? store.players.get(id) : { status: STATUSES[0], notes: "" };
+  const player = id ? store.players.get(id) : { status: STATUSES[0], notes: "", age_group: openAgeGroup() };
   if (!player) return;
   // Values the user knows about. Text still being saved from the list counts too.
   const known = {};
@@ -97,7 +99,7 @@ export function openPlayer(id, { isOwner, onSaved }) {
       if (id) await saveChanges(values);
       else {
         const added = await store.add(values);
-        toast(`${inSentence(added.name)} added to ${tabOf(added)}, ${sideOf(added)}.`);
+        toast(`${inSentence(added.name)} added to ${whereIs(added)}.`);
       }
       dialog.close();
       onSaved();
@@ -128,8 +130,8 @@ export function openPlayer(id, { isOwner, onSaved }) {
         + "Press Save again to use your version, or Cancel to keep theirs.");
     }
     const after = store.players.get(id);
-    if (before && after && (tabOf(before) !== tabOf(after) || sideOf(before) !== sideOf(after))) {
-      toast(`${inSentence(after.name)} is now in ${tabOf(after)}, ${sideOf(after)}.`);
+    if (before && after && whereIs(before) !== whereIs(after)) {
+      toast(`${inSentence(after.name)} is now in ${whereIs(after)}.`);
     }
   }
 
