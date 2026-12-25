@@ -69,17 +69,18 @@ MAX_BODY = 8 * 1024 * 1024
 WRITABLE = ("name", "country", "utr", "class_year", "class_note", "committed",
             "college", "instagram", "status", "notes", "age_group")
 AGE_GROUPS = ("U18", "19-21")
+CORRECTABLE = ("class_year", "class_note", "committed", "college", "instagram", "age_group")     # not the UTR
 STATUSES = ("Not texted", "Texted", "Requested", "Already in contact", "Wrong")
 ROLES = ("owner", "editor", "viewer")
 COLUMNS = {
     "players": ("id", "name", "name_key") + WRITABLE[1:] +
-               ("version", "created_at", "updated_at", "updated_by"),
+               ("version", "created_at", "updated_at", "updated_by", "kept"),
     "members": ("user_id", "display_name", "role", "active", "created_at", "approved_at"),
     "audit_log": ("id", "at", "actor", "action", "player_id", "before", "after"),
     "tournaments": ("id", "source", "source_id", "name", "level", "starts", "ends", "city", "region", "country", "surface", "url", "draws",
                     "scout", "requested_at", "requested_by", "scouted_at", "scouted_count", "checked_at", "updated_at"),
     "scouted_players": ("tournament_id", "draw", "position", "player_id", "name", "country", "home", "utr", "class_year", "class_note",
-                        "committed", "college", "instagram", "outcome", "changes"),
+                        "committed", "college", "instagram", "outcome", "changes", "not_used"),
 }
 LISTED = COLUMNS["tournaments"][1:13]      # what an import of tournaments brings
 KINDS = {"checked_at": "time", "tournament_id": "uuid", "requested_by": "uuid", "requested_at": "time", "scouted_at": "time", "position": "number", "scouted_count": "number", "id": "uuid", "user_id": "uuid", "updated_by": "uuid", "actor": "uuid",
@@ -268,7 +269,7 @@ class Store:
             moment = stamp(past + timedelta(minutes=number))
             self.players[pid] = {
                 "id": pid, "name": values["name"], "name_key": name_key(values["name"]),
-                **{c: values[c] for c in WRITABLE[1:]}, "version": 1,
+                **{c: values[c] for c in WRITABLE[1:]}, "version": 1, "kept": {},
                 "created_at": moment, "updated_at": moment, "updated_by": people[number % 4]}
 
     # -- login ---------------------------------------------------------------
@@ -378,13 +379,20 @@ class Store:
         return next((p for p in self.players.values()
                      if p["name_key"] == key and (p["country"] or "") == (country or "")), None)
 
-    def save(self, actor, values, old=None):
+    def save(self, actor, values, old=None, by_hand=True):
         """Insert or update one row with the database's checks and triggers."""
         row = dict(old) if old else {"id": str(uuid.uuid4()), "name": None, "name_key": "", "country": None,
                                      "utr": None, "class_year": None, "class_note": None, "committed": False,
                                      "college": None, "instagram": None, "status": "Not texted", "notes": "",
-                                     "age_group": None}
+                                     "age_group": None, "kept": {}}
         row.update(values)
+        row["kept"] = dict(row["kept"])
+        for c in CORRECTABLE if by_hand and actor else ():
+            before = (old[c] if old else None) or (False if c == "committed" else None)
+            if before != (row[c] or (False if c == "committed" else None)):
+                before = row["kept"].pop(c, before)
+                if before != row[c]:
+                    row["kept"][c] = before
         check_player(row)
         row["name_key"] = name_key(row["name"])
         if not row["name_key"]:
@@ -1187,12 +1195,12 @@ class Handler(BaseHTTPRequestHandler):
             old = store.find(key, row["country"])
             if not old and (t["source"] == "USTA" or not row["country"]):
                 named = [p for p in store.players.values() if p["name_key"] == key]
-                if len(named) == 1 and (not named[0]["class_year"] or not row["class_year"] or named[0]["class_year"] == row["class_year"]):
+                if len(named) == 1 and (not named[0]["class_year"] or not row["class_year"] or named[0]["class_year"] == row["class_year"] or "class_year" in named[0]["kept"]):
                     old = named[0]
                     elsewhere.append(number)
-            changes = {}
+            changes, not_used = {}, {}
             if not old:
-                new = store.save(uid, {**row, "age_group": "U18"})
+                new = store.save(uid, {**row, "age_group": "U18"}, by_hand=False)
                 outcome = "new"
             else:
                 want = {"committed": old["committed"] or row["committed"], "age_group": old["age_group"] or "U18"}
@@ -1200,22 +1208,31 @@ class Handler(BaseHTTPRequestHandler):
                 want.update({c: row[c] for c in ("class_note", "instagram") if not old[c] and row[c]})
                 if row["committed"] and row["college"]:
                     want["college"] = row["college"]
-                want = {c: v for c, v in want.items() if old[c] != v}
-                new = store.save(uid, want, old) if want else old
+                kept = old["kept"]
+                if row["committed"] and "committed" in kept and not old["committed"]:
+                    not_used = {"committed": True, "college": row["college"]}
+                    want.pop("college", None)
+                elif "college" in kept and want.get("college", old["college"] or "").lower() != (old["college"] or "").lower():
+                    not_used["college"] = want["college"]
+                if "class_year" in kept and want.get("class_year", old["class_year"]) != old["class_year"]:
+                    not_used["class_year"] = want["class_year"]
+                want = {c: v for c, v in want.items() if old[c] != v and c not in kept}
+                new = store.save(uid, want, old, by_hand=False) if want else old
                 changes = {c: [old[c], v] for c, v in want.items() if c not in ("age_group", "class_note")}
                 outcome = "updated" if changes else "same"
             if new["id"] in seen:
                 was, before = seen[new["id"]]
-                changes = {c: [(before.get(c) or changes.get(c))[0], (changes.get(c) or before.get(c))[1]] for c in {*before, *changes}}
+                changes = {c: [(before.get(c) or changes.get(c))[0], (changes.get(c) or before.get(c))[1]] for c in {*before, *changes} - {*not_used}}
                 outcome = "new" if was == "new" else "updated" if changes else "same"
             seen[new["id"]] = (outcome, changes)
             listed.add(new["id"])
             place[draw] += 1
             store.scouted.append({"tournament_id": t["id"], "draw": draw, "position": place[draw], "player_id": new["id"], "home": home,
-                                  "outcome": outcome, "changes": changes, "class_note": row["class_note"] or new["class_note"],
+                                  "outcome": outcome, "changes": changes, "not_used": not_used, "class_note": row["class_note"] or new["class_note"],
                                   **{c: new[c] for c in ("name", "country", "utr", "class_year", "committed", "college", "instagram")}})
         count = lambda wanted: sum(seen[k][0] == wanted for k in listed)
-        counts = {"players": len(listed), "inserted": count("new"), "updated": count("updated"), "unchanged": count("same"), "other_country": elsewhere}
+        counts = {"players": len(listed), "inserted": count("new"), "updated": count("updated"), "unchanged": count("same"),
+                  "kept": len({s["player_id"] for s in store.scouted if s["tournament_id"] == t["id"] and s["not_used"]}), "other_country": elsewhere}
         t.update(scouted_count=len(listed) if items else t["scouted_count"], scout="done" if items or t["scouted_count"] else "no list",
                  scouted_at=stamp(), updated_at=stamp())
         if body["preview"] is not False:
@@ -1236,17 +1253,17 @@ class Handler(BaseHTTPRequestHandler):
                 key = (name_key(row["name"]), row["country"] or "")
                 old = store.players.get(index.get(key))
                 if not old:
-                    index[key] = store.save(uid, row)["id"]
+                    index[key] = store.save(uid, row, by_hand=False)["id"]
                     counts["inserted"] += 1
                     continue
                 want = {}
                 if row["utr"] is not None:
                     want["utr"] = row["utr"]
                 for column in ("class_year", "class_note", "college", "committed", "instagram", "age_group"):
-                    if not old[column] and row[column]:
+                    if not old[column] and row[column] and column not in old["kept"]:
                         want[column] = row[column]
                 if any(old[c] != v for c, v in want.items()):
-                    store.save(uid, want, old)
+                    store.save(uid, want, old, by_hand=False)
                     counts["updated"] += 1
                 else:
                     counts["unchanged"] += 1

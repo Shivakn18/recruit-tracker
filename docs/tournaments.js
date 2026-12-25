@@ -286,7 +286,20 @@ async function request(row, wanted, button) {
 
 const LABELS = { utr: "UTR", class_year: "Class", college: "College", instagram: "Instagram" };
 
+/** What the scout found but left alone, because somebody had corrected it. */
+function notUsed(player) {
+  const { committed, college, class_year: year } = player.not_used ?? {};
+  const found = [committed ? `committed${college ? ` to ${plain(college)}` : ""}` : college && `college ${plain(college)}`, year && `class ${year}`].filter(Boolean);
+  return found.length ? `Your correction kept. The scout found: ${found.join(", ")}` : "";
+}
+
 function whatChanged(player) {
+  const kept = notUsed(player);
+  const changed = changesOf(player);
+  return kept ? [changed === "No change" ? "" : changed, kept].filter(Boolean).join(". ") : changed;
+}
+
+function changesOf(player) {
   if (player.outcome === "new") return "New player";
   const parts = Object.entries(player.changes).filter(([field]) => field in LABELS)
     .map(([field, [before, after]]) => (before === null || before === "" ? `${LABELS[field]}: ${showValue(field, after)}`

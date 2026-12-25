@@ -63,6 +63,11 @@ create table if not exists public.players (
 alter table public.players add column if not exists
   age_group   text constraint players_age_group_check check (age_group in ('U18', '19-21'));
 
+-- What people corrected by hand: {"field": the value before the correction}.
+-- An import leaves these fields alone. Set by trigger, see private.corrections.
+-- Null only until the block "Corrections made earlier" below has run once.
+alter table public.players add column if not exists kept jsonb;
+
 create unique index if not exists players_name_country_key
   on public.players (name_key, (coalesce(country, '')));
 create index if not exists players_updated_at_idx
@@ -173,6 +178,8 @@ create table if not exists public.scouted_players (
   changes       jsonb not null default '{}',                 -- {"utr": [before, after], ...}
   primary key (tournament_id, draw, position)
 );
+-- What the scout found but did not use, because somebody had corrected it.
+alter table public.scouted_players add column if not exists not_used jsonb not null default '{}';
 create index if not exists scouted_players_player_idx on public.scouted_players (player_id);
 
 -- Keep no planner statistics about players. Anyone with the site's public key
@@ -355,10 +362,40 @@ $$;
 -- --------------------------------------------------------------- triggers ----
 -- They are SECURITY DEFINER and nobody may call them directly.
 
+-- The corrections of a player after somebody changed the row "was" into "now_is".
+-- Not the UTR: it changes all the time, so the newest one always counts. Going
+-- back to the value from before the correction takes the correction away.
+create or replace function private.corrections(kept jsonb, was jsonb, now_is jsonb)
+returns jsonb
+language plpgsql immutable set search_path = ''
+as $$
+declare
+  f        text;
+  v_before jsonb;
+  v_after  jsonb;
+begin
+  foreach f in array array['class_year', 'class_note', 'committed', 'college', 'instagram', 'age_group'] loop
+    v_before := coalesce(nullif(was -> f, '""'), case when f = 'committed' then 'false' else 'null' end::jsonb);
+    v_after  := coalesce(nullif(now_is -> f, '""'), 'null');
+    if v_before <> v_after then
+      v_before := coalesce(kept -> f, v_before);
+      kept := kept - f;
+      if v_before <> v_after then
+        kept := kept || jsonb_build_object(f, v_before);
+      end if;
+    end if;
+  end loop;
+  return kept;
+end $$;
+
 create or replace function private.players_before_write()
 returns trigger
 language plpgsql security definer set search_path = ''
 as $$
+declare
+  -- A person, and not one of the import functions, which say so themselves.
+  by_hand boolean := private.actor() is not null
+                     and coalesce(current_setting('recruit_tracker.import', true), '') <> 'on';
 begin
   new.name_key   := private.name_key(new.name);
   new.updated_by := private.actor();
@@ -368,10 +405,15 @@ begin
   if tg_op = 'INSERT' then
     new.version    := 1;
     new.created_at := new.updated_at;
+    new.kept       := case when by_hand then private.corrections('{}', '{}', to_jsonb(new)) else '{}' end;
   else
     new.id         := old.id;
     new.version    := old.version + 1;
     new.created_at := old.created_at;
+    new.kept       := coalesce(old.kept, '{}');
+    if by_hand then
+      new.kept     := private.corrections(new.kept, to_jsonb(old), to_jsonb(new));
+    end if;
   end if;
   return new;
 end $$;
@@ -469,6 +511,46 @@ create or replace trigger members_audit
   after insert or update or delete on public.members
   for each row execute function private.members_audit();
 
+-- Corrections made earlier: once, when the column is new, work them out from the
+-- history. An import wrote all its rows in one transaction, a person one row at
+-- a time; that tells them apart. The triggers are off meanwhile, so this does
+-- not count as a change of the players.
+do $$
+declare
+  a      record;
+  so_far jsonb := '{}';
+  id_now uuid;
+begin
+  if (select attnotnull from pg_catalog.pg_attribute
+      where attrelid = 'public.players'::regclass and attname = 'kept') then
+    return;
+  end if;
+  lock table public.players in access exclusive mode;
+  alter table public.players disable trigger user;
+  update public.players set kept = '{}' where kept is null;
+  for a in
+    select l.player_id, l.before, l.after, l.actor is not null and count(*) over (partition by l.xmin::text) = 1 as by_hand
+    from public.audit_log l
+    where l.action in ('insert', 'update') and l.player_id is not null
+    order by l.player_id, l.id
+  loop
+    if a.player_id is distinct from id_now then
+      update public.players p set kept = so_far where p.id = id_now and so_far <> '{}';
+      id_now := a.player_id;
+      so_far := '{}';
+    end if;
+    if a.by_hand then
+      so_far := private.corrections(so_far, coalesce(a.before, '{}'), a.after);
+    else   -- what an import changed is no longer the corrected value
+      select coalesce(jsonb_object_agg(k.key, k.value), '{}') into so_far
+        from jsonb_each(so_far) as k where a.before -> k.key is not distinct from a.after -> k.key;
+    end if;
+  end loop;
+  update public.players p set kept = so_far where p.id = id_now and so_far <> '{}';
+  alter table public.players enable trigger user;
+  alter table public.players alter column kept set default '{}', alter column kept set not null;
+end $$;
+
 -- ----------------------------------------------------------- RPC: import ----
 
 -- One optional text value of an import row: trimmed, blank becomes null.
@@ -530,6 +612,7 @@ begin
     raise exception 'An import can have at most 2,000 rows.' using errcode = '22023';
   end if;
 
+  perform set_config('recruit_tracker.import', 'on', true);
   -- Hold back other writers (not readers) until the import is finished.
   lock table public.players in share row exclusive mode;
 
@@ -609,19 +692,20 @@ begin
       continue;
     end if;
 
-    -- Existing player: refresh utr, fill gaps, never touch status or notes.
+    -- Existing player: refresh utr, fill gaps, never touch status or notes, nor
+    -- anything corrected by hand (also when it was emptied).
     want := cur;
     want.utr        := coalesce(v_utr, cur.utr);
-    want.class_year := coalesce(cur.class_year, v_class_year);
-    if coalesce(btrim(cur.class_note), '') = '' then
+    if not cur.kept ? 'class_year' then want.class_year := coalesce(cur.class_year, v_class_year); end if;
+    if coalesce(btrim(cur.class_note), '') = '' and not cur.kept ? 'class_note' then
       want.class_note := coalesce(v_class_note, cur.class_note);
     end if;
-    want.committed  := cur.committed or v_committed;
-    if coalesce(btrim(cur.college), '') = '' then
+    if not cur.kept ? 'committed' then want.committed := cur.committed or v_committed; end if;
+    if coalesce(btrim(cur.college), '') = '' and not cur.kept ? 'college' then
       want.college := coalesce(v_college, cur.college);
     end if;
-    want.instagram  := coalesce(cur.instagram, v_instagram);
-    want.age_group  := coalesce(cur.age_group, v_age_group);
+    if not cur.kept ? 'instagram' then want.instagram := coalesce(cur.instagram, v_instagram); end if;
+    if not cur.kept ? 'age_group' then want.age_group := coalesce(cur.age_group, v_age_group); end if;
 
     if want is not distinct from cur then
       n_unchanged := n_unchanged + 1;
@@ -635,6 +719,7 @@ begin
     end if;
   end loop;
 
+  perform set_config('recruit_tracker.import', '', true);
   return jsonb_build_object('inserted', n_inserted, 'updated', n_updated, 'unchanged', n_unchanged);
 end $$;
 
@@ -780,8 +865,9 @@ end $$;
 
 -- Saves what a scout found and brings the players up to date. Unlike
 -- import_players it also replaces the class year, and the college of a
--- committed player. It never touches status or notes and never takes away a
--- committed mark. With preview = true everything is worked out and undone again.
+-- committed player. It never touches status or notes, never takes away a
+-- committed mark and never changes what somebody corrected by hand; where it
+-- found something else, scouted_players.not_used says so. With preview = true everything is worked out and undone again.
 -- An empty list means: the entry list is not out yet.
 create or replace function public.import_scout(tournament uuid, rows jsonb, preview boolean)
 returns jsonb
@@ -808,6 +894,7 @@ declare
   cur         public.players%rowtype;
   want        public.players%rowtype;
   v_changes   jsonb;
+  v_not_used  jsonb;
   v_outcome   text;
   seen        jsonb := '{}';      -- player id -> what this scout did to her so far
   elsewhere   jsonb := '[]';
@@ -817,6 +904,7 @@ begin
   if rows is null or jsonb_typeof(rows) <> 'array' or jsonb_array_length(rows) > 1000 then
     raise exception 'The scout must be a list of at most 1,000 players.' using errcode = '22023';
   end if;
+  perform set_config('recruit_tracker.import', 'on', true);
   lock table public.players in share row exclusive mode;
   select * into t from public.tournaments x where x.id = import_scout.tournament for update;
   if not found then
@@ -889,12 +977,13 @@ begin
         select array_agg(p.id) into ids from public.players p where p.name_key = v_key;
         select * into cur from public.players p
           where cardinality(ids) = 1 and p.id = ids[1]
-            and (p.class_year is null or v_year is null or p.class_year = v_year);
+            and (p.class_year is null or v_year is null or p.class_year = v_year or p.kept ? 'class_year');
         if found then elsewhere := elsewhere || to_jsonb(row_no); end if;
       end if;
 
       -- 3. Add or update her.
-      v_changes := '{}';
+      v_changes  := '{}';
+      v_not_used := '{}';
       if cur.id is null then
         insert into public.players (name, country, utr, class_year, class_note, committed, college, instagram, age_group)
           values (v_name, v_country, v_utr, v_year, v_note, v_committed, v_college, v_instagram, 'U18')
@@ -903,12 +992,22 @@ begin
       else
         want := cur;
         want.utr        := coalesce(v_utr, cur.utr);
-        want.class_year := coalesce(v_year, cur.class_year);
-        if coalesce(btrim(cur.class_note), '') = '' then want.class_note := coalesce(v_note, cur.class_note); end if;
-        want.committed  := cur.committed or v_committed;
-        if v_committed then want.college := coalesce(v_college, cur.college); end if;
-        want.instagram  := coalesce(cur.instagram, v_instagram);
-        want.age_group  := coalesce(cur.age_group, 'U18');
+        if not cur.kept ? 'class_year' then
+          want.class_year := coalesce(v_year, cur.class_year);
+        elsif v_year is distinct from cur.class_year and v_year is not null then
+          v_not_used := v_not_used || jsonb_build_object('class_year', v_year);
+        end if;
+        if coalesce(btrim(cur.class_note), '') = '' and not cur.kept ? 'class_note' then want.class_note := coalesce(v_note, cur.class_note); end if;
+        if not cur.kept ? 'committed' then want.committed := cur.committed or v_committed; end if;
+        if v_committed and not want.committed then
+          v_not_used := v_not_used || jsonb_build_object('committed', true, 'college', v_college);
+        elsif v_committed and not cur.kept ? 'college' then
+          want.college := coalesce(v_college, cur.college);
+        elsif v_committed and lower(v_college) is distinct from lower(cur.college) and v_college is not null then
+          v_not_used := v_not_used || jsonb_build_object('college', v_college);
+        end if;
+        if not cur.kept ? 'instagram' then want.instagram := coalesce(cur.instagram, v_instagram); end if;
+        if not cur.kept ? 'age_group' then want.age_group := coalesce(cur.age_group, 'U18'); end if;
         select coalesce(jsonb_object_agg(f.k, jsonb_build_array(to_jsonb(cur) -> f.k, to_jsonb(want) -> f.k)), '{}') into v_changes
           from unnest(array['utr', 'class_year', 'committed', 'college', 'instagram']) as f(k)
           where to_jsonb(cur) -> f.k is distinct from to_jsonb(want) -> f.k;
@@ -925,22 +1024,24 @@ begin
         select coalesce(jsonb_object_agg(k, jsonb_build_array(coalesce(was -> k, v_changes -> k) -> 0, coalesce(v_changes -> k, was -> k) -> 1)), '{}')
           into v_changes
           from (select seen -> want.id::text -> 'changes' as was) as w,
-               lateral (select jsonb_object_keys(was || v_changes) as k) as keys;
+               lateral (select jsonb_object_keys(was || v_changes) as k) as keys
+          where not v_not_used ? k;     -- changed by the first scout, corrected since
         v_outcome := case when seen -> want.id::text ->> 'outcome' = 'new' then 'new'
                           when v_changes <> '{}' then 'updated' else 'same' end;
       end if;
-      seen  := jsonb_set(seen, array[want.id::text], jsonb_build_object('outcome', v_outcome, 'changes', v_changes, 'listed', true));
+      seen  := jsonb_set(seen, array[want.id::text], jsonb_build_object('outcome', v_outcome, 'changes', v_changes, 'listed', true, 'kept', v_not_used <> '{}'));
       place := jsonb_set(place, array[v_draw], to_jsonb((place ->> v_draw)::int + 1));
       insert into public.scouted_players
-        (tournament_id, draw, position, player_id, name, country, home, utr, class_year, class_note, committed, college, instagram, outcome, changes)
+        (tournament_id, draw, position, player_id, name, country, home, utr, class_year, class_note, committed, college, instagram, outcome, changes, not_used)
       values
         (t.id, v_draw, (place ->> v_draw)::int, want.id, want.name, want.country, v_home, want.utr, want.class_year,
-         coalesce(v_note, want.class_note), want.committed, want.college, want.instagram, v_outcome, v_changes);
+         coalesce(v_note, want.class_note), want.committed, want.college, want.instagram, v_outcome, v_changes, v_not_used);
     end loop;
 
     select jsonb_build_object('players', count(*), 'inserted', count(*) filter (where s.value ->> 'outcome' = 'new'),
                               'updated', count(*) filter (where s.value ->> 'outcome' = 'updated'),
-                              'unchanged', count(*) filter (where s.value ->> 'outcome' = 'same'), 'other_country', elsewhere)
+                              'unchanged', count(*) filter (where s.value ->> 'outcome' = 'same'),
+                              'kept', count(*) filter (where (s.value ->> 'kept')::boolean), 'other_country', elsewhere)
       into counts from jsonb_each(seen) as s where s.value ? 'listed';
     update public.tournaments x
       set scouted_count = case when row_no > 0 then (counts ->> 'players')::int else t.scouted_count end,
@@ -953,6 +1054,7 @@ begin
   exception when sqlstate 'RTPRE' then
     null;   -- everything in this block is undone
   end;
+  perform set_config('recruit_tracker.import', '', true);
   return counts;
 end $$;
 

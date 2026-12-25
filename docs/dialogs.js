@@ -328,7 +328,8 @@ export function openTournamentImport() {
     const found = await api.importScout(tournament.id, rows, true); // works everything out, saves nothing
     result.append(
       counts([["Girls", found.players], ["New", found.inserted], ["Updated", found.updated], ["No change", found.unchanged]]),
-      el("p", {}, "For players already here, the UTR and class year are replaced, a new commitment is added and empty fields are filled. Their status and notes never change."));
+      el("p", {}, "For players already here, the UTR and class year are replaced, a new commitment is added and empty fields are filled. Their status, notes and everything your team corrected by hand (except the UTR) stay."));
+    if (found.kept) result.append(el("p", {}, `Corrections kept: ${found.kept}. The scout found something else there; the results show what.`));
     if (found.other_country.length) {
       result.append(el("p", {}, el("strong", {}, "Same name, but listed here under another country. Is this the same girl?")),
         el("ul", { class: "problems" }, ...found.other_country.map((n) => el("li", {}, inSentence(String(rows[n - 1].name))))));

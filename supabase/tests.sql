@@ -641,7 +641,7 @@ select test.rows('adds players', 'owner', $q$ insert into public.players (name, 
     ('Pat Taken', null, 1, null, null, false, null, null, 'Texted', ''), ('Pol Gone', null, 1, null, null, false, null, null, 'Texted', ''), ('Pru Prior', null, 1, null, null, false, null, null, 'Texted', ''),
     ('Cam Chain', null, 1, null, null, false, null, null, 'Texted', ''), ('Sid A', null, 1, null, null, false, null, null, 'Texted', ''), ('Sue B', null, 1, null, null, false, null, null, 'Texted', '') $q$, 8);
 select test.rows('gives an age group', 'owner', $q$ update public.players set age_group = 'U18' where name = 'Pia Plain' $q$, 1);
-create table test.saved as select id, name, country, utr, class_year, class_note, committed, college, instagram, status, notes, age_group from public.players;
+create table test.saved as select id, name, country, utr, class_year, class_note, committed, college, instagram, status, notes, age_group, kept from public.players;
 commit;   -- each request of a link is its own transaction
 select test.rows('edits before the moment', 'anon +undo', $q$ update public.players set notes = 'early' where name = 'Pru Prior' $q$, 1); commit;
 update test.saved set notes = 'early' where name = 'Pru Prior';
@@ -826,12 +826,12 @@ create table test.scout as select $q$[
   {"draw": "16s", "name": "Scout Twin", "country": "USA", "class_year": 2030, "class_note": "CHECK"},
   {"draw": "16s", "name": "Scout Fresh", "country": "USA"}]$q$::text as rows;
 grant select on test.scout to public;
-select test.value('preview', 'owner', $q$ select public.import_scout(test.t('a'), rows::jsonb, true) from test.scout $q$, '{"players": 5, "updated": 1, "inserted": 2, "unchanged": 2, "other_country": [3]}');
+select test.value('preview', 'owner', $q$ select public.import_scout(test.t('a'), rows::jsonb, true) from test.scout $q$, '{"kept": 0, "players": 5, "updated": 1, "inserted": 2, "unchanged": 2, "other_country": [3]}');
 select test.value('preview changed nothing', 'owner', $q$ select concat_ws('|', (select count(*) from public.players where name like 'Scout%'), (select count(*) from public.scouted_players),
   (select utr from public.players where name = 'Scout Known'), (select scout from public.tournaments where source_id = 'a')) $q$, '4|0|8.00|requested');
 select test.value('no preview flag counts as preview', 'owner', $q$ select public.import_scout(test.t('a'), rows::jsonb, null) ->> 'players' from test.scout $q$, '5');
 select test.rows('and saves nothing either', 'owner', 'select * from public.scouted_players', 0);
-select test.value('scout', 'owner', $q$ select public.import_scout(test.t('a'), rows::jsonb, false) from test.scout $q$, '{"players": 5, "updated": 1, "inserted": 2, "unchanged": 2, "other_country": [3]}');
+select test.value('scout', 'owner', $q$ select public.import_scout(test.t('a'), rows::jsonb, false) from test.scout $q$, '{"kept": 0, "players": 5, "updated": 1, "inserted": 2, "unchanged": 2, "other_country": [3]}');
 select test.value('players after the scout: status, notes and the mark by hand stay', 'viewer',
   $q$ select string_agg(concat_ws('/', name, country, utr, class_year, status, notes, committed, college, instagram, age_group, version), ' ' order by name, country) from public.players where name like 'Scout%' $q$,
   'Scout Abroad/ESP/9.00/2028/Not texted//f/U18/2 Scout Fresh/USA/7.50/2029/Not texted//f/fresh.one/U18/1 Scout Known/USA/9.13/2028/Texted/my note/t/Test State/U18/2 Scout Marked/USA/9.00/2028/Wrong//t/By Hand/U18/2 Scout Twin/ESP/9.00/2026/Not texted//f/1 Scout Twin/USA/2030/Not texted//f/U18/1');
@@ -839,13 +839,13 @@ select test.value('results page', a, $q$ select string_agg(concat_ws('/', draw, 
   '16s/1/Scout Marked/same/{} 16s/2/Scout Twin/new/{} 16s/3/Scout Fresh/new/{} 18s/1/Scout Known/updated/{"utr": [8.00, 9.13], "college": [null, "Test State"], "committed": [false, true], "class_year": [2027, 2028]} 18s/2/Scout Fresh/new/{} 18s/3/Scout Abroad/same/{}')
 from unnest(array['viewer', 'anon +viewonly']) as a;
 select test.value('tournament is done', 'viewer', $q$ select concat_ws('|', scout, scouted_count, scouted_at is not null) from public.tournaments where source_id = 'a' $q$, 'done|5|t');
-select test.value('the same scout again remembers what changed', 'owner', $q$ select public.import_scout(test.t('a'), jsonb_set(rows::jsonb, '{0,utr}', '9.5'), false) from test.scout $q$, '{"players": 5, "updated": 1, "inserted": 2, "unchanged": 2, "other_country": [3]}');
+select test.value('the same scout again remembers what changed', 'owner', $q$ select public.import_scout(test.t('a'), jsonb_set(rows::jsonb, '{0,utr}', '9.5'), false) from test.scout $q$, '{"kept": 0, "players": 5, "updated": 1, "inserted": 2, "unchanged": 2, "other_country": [3]}');
 select test.value('from the first value to the last', 'owner', $q$ select changes ->> 'utr' from public.scouted_players where name = 'Scout Known' $q$, '[8.00, 9.50]');
 select test.rows('a new scout is asked for', 'editor', $q$ select public.request_scout(test.t('a'), true) $q$, 1);
 select test.rows('and taken back', 'editor', $q$ select public.request_scout(test.t('a'), false) $q$, 1);
 select test.value('the old results stay', 'owner', $q$ select scout from public.tournaments where source_id = 'a' $q$, 'done');
 select test.rows('asked for again', 'editor', $q$ select public.request_scout(test.t('a'), true) $q$, 1);
-select test.value('a new scout starts afresh', 'owner', $q$ select public.import_scout(test.t('a'), '[{"draw": "18s", "name": "Scout Known", "country": "USA", "utr": 9.6}]', false) $q$, '{"players": 1, "updated": 1, "inserted": 0, "unchanged": 0, "other_country": []}');
+select test.value('a new scout starts afresh', 'owner', $q$ select public.import_scout(test.t('a'), '[{"draw": "18s", "name": "Scout Known", "country": "USA", "utr": 9.6}]', false) $q$, '{"kept": 0, "players": 1, "updated": 1, "inserted": 0, "unchanged": 0, "other_country": []}');
 select test.value('only the new change', 'owner', $q$ select string_agg(changes::text, ' ') from public.scouted_players $q$, '{"utr": [9.50, 9.60]}');
 select test.value('no entry list yet', 'owner', $q$ select public.import_scout(test.t('i'), '[]', false) ->> 'players' $q$, '0');
 select test.value('is remembered', 'owner', $q$ select scout from public.tournaments where source_id = 'i' $q$, 'no list');
@@ -860,6 +860,53 @@ select test.fails('scout rejects ' || q, 'owner', format('select public.import_s
 select test.rows('a deleted player', 'owner', $q$ delete from public.players where name = 'Scout Known' $q$, 1);
 select test.rows('leaves the results too', 'owner', 'select * from public.scouted_players', 0);
 delete from public.players where name like 'Scout%';
+
+-- ------------------------------------------------------ corrections by hand ----
+insert into public.players (name, country, class_year, committed, college, instagram) values
+  ('Fix Not', 'USA', 2027, true, 'Wrong State', null), ('Fix Year', 'USA', 2027, false, null, null), ('Fix Plain', 'USA', 2027, false, null, null),
+  ('Fix College', 'USA', 2027, true, 'Wrong State', null), ('Fix Oops', 'USA', 2027, false, null, 'fix.oops'), ('Fix Abroad', 'ESP', 2027, false, null, null);
+select test.value('nothing counts as corrected without a person', 'viewer', $q$ select count(*) from public.players where name like 'Fix%' and kept <> '{}' $q$, '0');
+select test.rows('not committed after all', 'anon +canedit', $q$ update public.players set committed = false where name = 'Fix Not' $q$, 1);
+select test.rows('another year', 'editor', $q$ update public.players set class_year = 2029 where name in ('Fix Year', 'Fix Abroad') $q$, 2);
+select test.rows('another college', 'owner', $q$ update public.players set college = 'Right State' where name = 'Fix College' $q$, 1);
+select test.rows('committed by mistake', 'editor', $q$ update public.players set committed = true where name = 'Fix Oops' $q$, 1);
+select test.rows('and back', 'editor', $q$ update public.players set committed = false where name = 'Fix Oops' $q$, 1);
+select test.rows('no Instagram', 'editor', $q$ update public.players set instagram = null where name = 'Fix Oops' $q$, 1);
+select test.rows('status, notes and UTR are no corrections', 'editor', $q$ update public.players set status = 'Texted', notes = 'x', utr = 5 where name = 'Fix Plain' $q$, 1);
+select test.rows('added by hand', 'editor', $q$ insert into public.players (name, country, class_year) values ('Fix Added', 'USA', 2030) $q$, 1);
+select test.value('what is kept', 'viewer', $q$ select string_agg(concat_ws(' ', name, kept), ' | ' order by name) from public.players where name like 'Fix%' $q$,
+  'Fix Abroad {"class_year": 2027} | Fix Added {"class_year": null} | Fix College {"college": "Wrong State"} | Fix Not {"committed": true} | Fix Oops {"instagram": "fix.oops"} | Fix Plain {} | Fix Year {"class_year": 2027}');
+select test.fails('nobody writes kept: ' || a, a, $q$ update public.players set kept = '{}' where name = 'Fix Not' $q$, '42501') from unnest(array['owner', 'editor', 'anon +canedit']) as a;
+create table test.fix as select $q$[
+  {"draw": "18s", "name": "Fix Not", "country": "USA", "utr": 7, "class_year": 2027, "committed": true, "college": "Wrong State"},
+  {"draw": "18s", "name": "Fix Year", "country": "USA", "utr": 7, "class_year": 2027, "committed": true, "college": "New State"},
+  {"draw": "18s", "name": "Fix Plain", "country": "USA", "utr": 7, "class_year": 2028},
+  {"draw": "18s", "name": "Fix College", "country": "USA", "class_year": 2027, "committed": true, "college": "Wrong State"},
+  {"draw": "18s", "name": "Fix Oops", "country": "USA", "class_year": 2027, "committed": true, "college": "New State", "instagram": "fix.oops"},
+  {"draw": "18s", "name": "Fix Abroad", "country": "USA", "class_year": 2027},
+  {"draw": "18s", "name": "Fix Added", "country": "USA", "class_year": 2030}]$q$::text as rows;
+grant select on test.fix to public;
+create table test.fixed as select 'Fix Abroad/2029/f//U18/ Fix Added/2030/f//U18/ Fix College/2027/t/Right State/U18/ Fix Not/2027/f/Wrong State/U18/7.00 Fix Oops/2027/t/New State/U18/ Fix Plain/2028/f//U18/7.00 Fix Year/2029/t/New State/U18/7.00'::text as want;
+select test.value('preview counts the corrections', 'owner', $q$ select public.import_scout(test.t('a'), rows::jsonb, true) from test.fix $q$, '{"kept": 4, "players": 7, "updated": 4, "inserted": 0, "unchanged": 3, "other_country": [6]}');
+select test.value('scout with corrections', 'owner', $q$ select public.import_scout(test.t('a'), rows::jsonb, false) from test.fix $q$, '{"kept": 4, "players": 7, "updated": 4, "inserted": 0, "unchanged": 3, "other_country": [6]}');
+select test.value('corrections stay, the rest is updated', 'viewer',
+  $q$ select string_agg(concat(name, '/', class_year, '/', committed, '/', college, '/', age_group, '/', utr), ' ' order by name) from public.players where name like 'Fix%' $q$, want) from test.fixed;
+select test.value('an emptied Instagram stays empty', 'viewer', $q$ select instagram is null from public.players where name = 'Fix Oops' $q$, 'true');
+select test.value('the results say what was not used', 'anon +viewonly', $q$ select string_agg(concat_ws(' ', name, not_used), ' | ' order by name) from public.scouted_players where not_used <> '{}' $q$,
+  'Fix Abroad {"class_year": 2027} | Fix College {"college": "Wrong State"} | Fix Not {"college": "Wrong State", "committed": true} | Fix Year {"class_year": 2027}');
+select test.rows('corrected after the scout', 'editor', $q$ update public.players set class_year = 2027 where name = 'Fix Plain' $q$, 1);
+select test.value('the same file again', 'owner', $q$ select public.import_scout(test.t('a'), rows::jsonb, false) ->> 'kept' from test.fix $q$, '5');
+select test.value('does not bring it back', 'viewer', $q$ select concat_ws(' ', p.class_year, s.changes, s.not_used) from public.players p join public.scouted_players s on s.player_id = p.id where p.name = 'Fix Plain' $q$,
+  '2027 {"utr": [5.00, 7.00]} {"class_year": 2028}');
+select test.value('a list import keeps them too', 'owner', $q$ select public.import_players('[{"name": "Fix Not", "country": "USA", "committed": true}, {"name": "Fix Oops", "country": "USA", "instagram": "fix.oops"}]') $q$, '{"updated": 0, "inserted": 0, "unchanged": 2}');
+select test.rows('agrees again', 'editor', $q$ update public.players set committed = true where name = 'Fix Not' $q$, 1);
+select test.value('then nothing is kept', 'viewer', $q$ select kept from public.players where name = 'Fix Not' $q$, '{}');
+begin;
+select test.value('an import', 'owner', $q$ select public.import_players('[{"name": "Fix Later", "class_year": 2028}]') ->> 'inserted' $q$, '1');
+select test.rows('and a person in one transaction', 'owner', $q$ update public.players set class_year = 2029 where name = 'Fix Later' $q$, 1);
+commit;
+select test.value('are told apart', 'viewer', $q$ select kept from public.players where name = 'Fix Later' $q$, '{"class_year": 2028}');
+delete from public.players where name like 'Fix%';
 
 -- ----------------------------------------------------------------- audit log ----
 select test.value('player history: actor, action, before and after', 'owner',

@@ -151,7 +151,7 @@ export function previewImport({ rows, numbers }, players) {
       }
     } else {
       const fills = ["class_year", "class_note", "college", "committed", "instagram", "age_group"]
-        .some((field) => row[field] && !player[field]);
+        .some((field) => row[field] && !player[field] && !(field in (player.kept ?? {})));  // kept: corrected by hand
       const newUtr = row.utr !== null && row.utr !== undefined && Number(player.utr ?? -1) !== row.utr;
       counts[fills || newUtr ? "updated" : "unchanged"]++;
     }
