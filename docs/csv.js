@@ -28,14 +28,11 @@ export function toCsv(players, fields = FIELDS) {
 // The mark at the start makes Excel read accents correctly.
 const asFile = (lines) => `\uFEFF${lines.join("\r\n")}\r\n`;
 
-/** Any table, the first row being the headings. Not meant for importing again. */
-export const tableCsv = (rows) => asFile(rows.map((row) => row.map(cell).join(",")));
-
-/** Hands a CSV file to the browser, with today's date in its name. */
-export function saveFile(name, csv) {
+/** Hands a file to the browser, with today's date in its name. */
+export function saveFile(name, data, ending = "csv", type = "text/csv;charset=utf-8") {
   const today = new Date();
   const date = [today.getFullYear(), today.getMonth() + 1, today.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
-  saveText(`${name}-${date}.csv`, csv, "text/csv;charset=utf-8");
+  saveText(`${name}-${date}.${ending}`, data, type);
 }
 
 export function saveText(filename, text, type = "text/plain") {

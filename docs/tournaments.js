@@ -1,7 +1,8 @@
 // The Tournaments page and this week's tournaments on Home: the USTA and ITF lists, the Scout button, and what a scout found.
 import { $, el, setText, toast } from "./dom.js";
 import { inSentence, instagramUrl, plain, showValue, statusOf } from "./players.js";
-import { saveFile, tableCsv } from "./csv.js";
+import { saveFile } from "./csv.js";
+import { excelFile, pdfFile } from "./export.js";
 import * as api from "./api.js";
 import * as store from "./store.js";
 import { CELLS, Row } from "./list.js";
@@ -373,7 +374,8 @@ function renderResults() {
   const top = () => el("div", { class: "scout-head" }, ...head,
     el("p", {}, `Scouted on ${when(row.scouted_at)}: ${row.scouted_count} ${row.scouted_count === 1 ? "girl" : "girls"}. ${count("new")} new, ${count("updated")} updated, ${count("same")} without changes.`),
     checkPart(row),
-    el("div", { class: "actions" }, el("button", { type: "button", class: "primary", onclick: () => exportResults(row, rows) }, "Export")),
+    el("div", { class: "actions" }, el("button", { type: "button", class: "primary", onclick: () => exportResults(row, rows, "xlsx") }, "Export to Excel"),
+      el("button", { type: "button", class: "primary", onclick: () => exportResults(row, rows, "pdf") }, "Export to PDF")),
     scoutPart(row) ?? "");
   const key = JSON.stringify([open, results.scoutedAt, draw18or16, canEdit, shown.map((player) => (store.players.has(player.player_id) ? 1 : 0)).join("")]);
   if (box.dataset.key === key) {
@@ -424,12 +426,29 @@ export function drawPlayers(ids) {
   for (const id of ids) resultRows.get(id)?.update();
 }
 
-function exportResults(row, rows) {
+const FILLS = { "Not texted": "D9D9D9", Texted: "C6EFCE", Requested: "FFEB9C", "Already in contact": "BDD7EE", Wrong: "FFC7CE", Committed: "DCC8F2" };
+const COLUMNS = [
+  { title: "#", width: 6, points: 26 }, { title: "Name", width: 28, points: 126 }, { title: "Country", width: 10, points: 44 }, { title: "Home", width: 24, points: 96 },
+  { title: "UTR", width: 8, points: 34, format: 2 }, { title: "Class", width: 16, points: 64 }, { title: "Commitment", width: 26, points: 90 },
+  { title: "Instagram", width: 26, points: 96 }, { title: "Status", width: 19, points: 66 }, { title: "What changed", width: 32, points: 82 },
+];
+
+/** One tab (Excel) or section (PDF) for each age group, never mixed. */
+function exportResults(row, rows, kind) {
   const name = `scout-${fold(row.name).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60)}`;
-  saveFile(name, tableCsv([["Draw", "#", "Name", "Country", "Home", "UTR", "Class", "Class note", "Committed", "College", "Instagram", "Status", "What changed"],
-    ...rows.map(current).map((player) => [`Girls' ${player.draw}`, player.position, player.name, player.country, player.home, player.utr, player.class_year, player.class_note,
-      player.committed ? "yes" : "no", player.college, player.instagram ? instagramUrl(player.instagram) : "", statusNow(player), whatChanged(player).replace(/[\u2068\u2069]/g, "")])]));
-  toast(`${rows.length} rows exported.`);
+  const tables = ["18s", "16s"].map((draw) => ({
+    name: `Girls ${draw}`,
+    columns: COLUMNS,
+    rows: rows.filter((player) => player.draw === draw).map(current).map((player) => {
+      const status = statusNow(player);
+      return [player.position, { text: plain(player.name), bold: true }, player.country, plain(player.home ?? ""), player.utr === null ? null : Number(player.utr),
+        player.class_year ?? plain(player.class_note ?? ""), !player.committed ? "No" : player.college ? `Yes - ${plain(player.college)}` : "Yes",
+        player.instagram ? { text: `@${player.instagram}`, link: instagramUrl(player.instagram) } : null, { text: status, fill: FILLS[status] }, plain(whatChanged(player))];
+    }),
+  })).filter((table) => table.rows.length);
+  if (kind === "pdf") saveFile(name, pdfFile(plain(row.name), `${plain(line(row))} · Scouted on ${when(row.scouted_at)}`, tables), "pdf", "application/pdf");
+  else saveFile(name, excelFile(tables), "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  toast(`${kind === "pdf" ? "PDF" : "Excel file"} saved: ${tables.map((table) => `${table.name} (${table.rows.length})`).join(" and ")}.`);
 }
 
 // ---------- Start ----------
