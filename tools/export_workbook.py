@@ -30,7 +30,7 @@ HEADERS = ("Name", "Country", "UTR Singles", "Graduating Year",
 COLUMNS = ("name", "country", "utr", "class_year", "class_note", "committed",
            "college", "instagram", "status", "notes", "age_group")
 STATUSES = {s.lower(): s for s in
-            ("Not texted", "Texted", "Requested", "Already in contact", "Wrong")}
+            ("Not texted", "Texted", "Requested", "Already in contact", "Wrong", "Wrong Instagram")}
 AGE_GROUPS = ("U18", "19-21")
 COUNTRY = re.compile(r"[A-Z]{3}")
 HANDLE = re.compile(r"[A-Za-z0-9._]{1,30}")

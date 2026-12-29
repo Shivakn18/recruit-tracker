@@ -51,7 +51,7 @@ create table if not exists public.players (
   college     text check (char_length(college) <= 120),
   instagram   text check (instagram ~ '^[A-Za-z0-9._]{1,30}$'),
   status      text not null default 'Not texted'
-              check (status in ('Not texted', 'Texted', 'Requested', 'Already in contact', 'Wrong')),
+              check (status in ('Not texted', 'Texted', 'Requested', 'Already in contact', 'Wrong', 'Wrong Instagram')),
   notes       text not null default '' check (char_length(notes) <= 2000),
   version     int not null default 1,                 -- set by trigger
   created_at  timestamptz not null default now(),     -- set by trigger
@@ -72,6 +72,11 @@ create unique index if not exists players_name_country_key
   on public.players (name_key, (coalesce(country, '')));
 create index if not exists players_updated_at_idx
   on public.players (updated_at);                     -- live-update polling
+
+-- The list of statuses, also for a table made before one was added.
+alter table public.players drop constraint if exists players_status_check;
+alter table public.players add constraint players_status_check
+  check (status in ('Not texted', 'Texted', 'Requested', 'Already in contact', 'Wrong', 'Wrong Instagram'));
 
 create table if not exists public.members (
   user_id      uuid primary key references auth.users (id) on delete cascade,
@@ -737,7 +742,7 @@ begin
     end if;
 
     v_status := coalesce(private.import_text(item, 'status', row_no, 30), 'Not texted');
-    if v_status not in ('Not texted', 'Texted', 'Requested', 'Already in contact', 'Wrong') then
+    if v_status not in ('Not texted', 'Texted', 'Requested', 'Already in contact', 'Wrong', 'Wrong Instagram') then
       raise exception 'Row %: status is not one of the allowed values.', row_no using errcode = '22023';
     end if;
     v_notes := coalesce(private.import_text(item, 'notes', row_no, 2000), '');

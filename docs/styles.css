@@ -164,6 +164,7 @@ span.status-select { display: inline-block; width: auto; padding: 6px 12px; bord
 .status-select[data-status="Requested"] { background: #FFEB9C; }
 .status-select[data-status="Already in contact"] { background: #BDD7EE; }
 .status-select[data-status="Wrong"] { background: #FFC7CE; }
+.status-select[data-status="Wrong Instagram"] { background: #F8CBAD; }
 .status-select[data-status="Committed"] { background: #DCC8F2; }
 .status-select option { background: #fff; color: #1b2421; }
 .notes { grid-area: notes; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
@@ -239,6 +240,7 @@ span.status-select { display: inline-block; width: auto; padding: 6px 12px; bord
 .sheet .row[data-status="Requested"] { --tone: #FFEB9C; }
 .sheet .row[data-status="Already in contact"] { --tone: #BDD7EE; }
 .sheet .row[data-status="Wrong"] { --tone: #FFC7CE; }
+.sheet .row[data-status="Wrong Instagram"] { --tone: #F8CBAD; }
 .sheet .row[data-status="Committed"] { --tone: #DCC8F2; }
 .sheet .row > :not(.state) { display: flex; align-items: center; min-width: 0; min-height: 32px; padding: 2px 6px; border-right: 1px solid var(--line); font-size: 14px; }
 .sheet .row > .who { position: sticky; left: var(--num); z-index: 1; background: var(--tone); }

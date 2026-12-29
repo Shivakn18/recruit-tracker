@@ -32,7 +32,7 @@ Agents edit only their own files. Contract problem: report it, do not change the
 | college | text <=120, null ok |
 | instagram | text null, handle without @, `^[A-Za-z0-9._]{1,30}$` |
 | age_group | text, `U18` or `19-21`, empty = not sorted yet (tab of the spreadsheet view) |
-| status | text not null default 'Not texted', one of: Not texted, Texted, Requested, Already in contact, Wrong |
+| status | text not null default 'Not texted', one of: Not texted, Texted, Requested, Already in contact, Wrong, Wrong Instagram |
 | notes | text not null default '', <=2000 |
 | version | int not null default 1, +1 by trigger on update |
 | created_at, updated_at | timestamptz, trigger |
@@ -74,7 +74,7 @@ Inside EVERY tab: International / American buttons with counts (American = count
 Tools: name search (accent-insensitive), status filter, UTR min/max, sort by UTR or name. Search has an "All tabs" option.
 Row: name, country, UTR, class, college (Committed), Instagram link (https://www.instagram.com/<handle>/), status select in color, notes, "updated by, when". class_note shows in Needs check. Edit dialog for all fields; add player; owner only: delete (with confirm), Import CSV (preview counts, then RPC), Export CSV, People (list/add/role/deactivate), History (audit log). Viewers see no edit controls.
 Spreadsheet: a second interface for the players. Same rows, saving and filters, laid out like the Excel sheet: tabs `U18` `19-21` (players still available), `Committed`, and `No age group` when needed; whole row in the status color; headings sort; Status and Notes editable in the cells, the rest through Edit. Always light.
-Status colors: Texted #C6EFCE, Requested #FFEB9C, Already in contact #BDD7EE, Wrong #FFC7CE, Not texted #D9D9D9, Committed #DCC8F2, dark text on all.
+Status colors: Texted #C6EFCE, Requested #FFEB9C, Already in contact #BDD7EE, Wrong #FFC7CE, Wrong Instagram #F8CBAD, Not texted #D9D9D9, Committed #DCC8F2, dark text on all.
 "Committed" in the status menu and filter is not a stored status: choosing it sets `committed`, which moves the player to the Committed tab. The contact status stays stored underneath; choosing another status clears `committed`.
 Works well at 375 px wide (rows become cards) and on desktop; keyboard and screen-reader usable; light and dark. Plain calm styling, name in config: "Recruit Tracker". No school logo or branding.
 Export columns = CSV columns below, all tabs.

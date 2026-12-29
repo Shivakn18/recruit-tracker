@@ -70,7 +70,7 @@ WRITABLE = ("name", "country", "utr", "class_year", "class_note", "committed",
             "college", "instagram", "status", "notes", "age_group")
 AGE_GROUPS = ("U18", "19-21")
 CORRECTABLE = ("class_year", "class_note", "committed", "college", "instagram", "age_group")     # not the UTR
-STATUSES = ("Not texted", "Texted", "Requested", "Already in contact", "Wrong")
+STATUSES = ("Not texted", "Texted", "Requested", "Already in contact", "Wrong", "Wrong Instagram")
 ROLES = ("owner", "editor", "viewer")
 COLUMNS = {
     "players": ("id", "name", "name_key") + WRITABLE[1:] +
@@ -203,7 +203,7 @@ def invented_players():
                 "committed": committed,
                 "college": f"{word()} College" if committed and index % 20 else None,
                 "instagram": f"mock_{len(players)}.test" if index % 2 else None,
-                "status": rng.choice(STATUSES) if index % 2 else "Not texted",
+                "status": rng.choice(STATUSES[:5]) if index % 2 else "Not texted",
                 "notes": "Invented note." if index % 9 == 0 else "",
                 "age_group": None if index % 30 == 11 else AGE_GROUPS[index // 2 % 2]})
     hostile = (

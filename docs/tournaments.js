@@ -426,7 +426,7 @@ export function drawPlayers(ids) {
   for (const id of ids) resultRows.get(id)?.update();
 }
 
-const FILLS = { "Not texted": "D9D9D9", Texted: "C6EFCE", Requested: "FFEB9C", "Already in contact": "BDD7EE", Wrong: "FFC7CE", Committed: "DCC8F2" };
+const FILLS = { "Not texted": "D9D9D9", Texted: "C6EFCE", Requested: "FFEB9C", "Already in contact": "BDD7EE", Wrong: "FFC7CE", "Wrong Instagram": "F8CBAD", Committed: "DCC8F2" };
 const COLUMNS = [
   { title: "#", width: 6, points: 26 }, { title: "Name", width: 28, points: 126 }, { title: "Country", width: 10, points: 44 }, { title: "Home", width: 24, points: 96 },
   { title: "UTR", width: 8, points: 34, format: 2 }, { title: "Class", width: 16, points: 64 }, { title: "Commitment", width: 26, points: 90 },

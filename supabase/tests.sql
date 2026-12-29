@@ -1125,6 +1125,13 @@ select test.value('undo leaves a touched player', 'anon +up',
 select test.value('turns the upload key off', 'owner', 'select public.set_upload_key(false) is null', 'true');
 select test.fails('the upload key is dead', 'anon +up', $q$ select public.upload_batch('[{"name": "No One"}]', '{}') $q$, '42501', '%does not work%');
 
+-- The status "Wrong Instagram".
+insert into public.players (name, country, instagram) values ('Ivy Wronghandle', 'USA', 'made.up.wrong');
+select test.rows('an editor marks a wrong instagram', 'editor', $q$ update public.players set status = 'Wrong Instagram' where name = 'Ivy Wronghandle' $q$, 1);
+select test.value('an import leaves it alone', 'owner',
+  $q$ select public.import_players('[{"name": "Ivy Wronghandle", "country": "USA", "utr": 4, "status": "Not texted", "instagram": "other.handle"}]') ->> 'updated' $q$, '1');
+select test.value('status and handle stay', 'owner', $q$ select status || '/' || instagram from public.players where name = 'Ivy Wronghandle' $q$, 'Wrong Instagram/made.up.wrong');
+
 -- ------------------------------------------------------- the catalog itself ----
 select test.note('RLS is on: ' || relname, relrowsecurity
     and relforcerowsecurity = (select rolbypassrls from pg_roles where rolname = 'hosted_postgres'), 'enable/force')

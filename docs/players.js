@@ -1,6 +1,6 @@
 // The rules about a player: which tab, which side, what values are allowed.
 
-export const STATUSES = ["Not texted", "Texted", "Requested", "Already in contact", "Wrong"];
+export const STATUSES = ["Not texted", "Texted", "Requested", "Already in contact", "Wrong", "Wrong Instagram"];
 /** "Committed" is not stored as a status: it is the committed mark. The contact status is kept underneath. */
 export const COMMITTED = "Committed";
 export const CHOICES = [...STATUSES, COMMITTED];
