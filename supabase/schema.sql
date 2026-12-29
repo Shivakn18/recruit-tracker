@@ -171,6 +171,23 @@ create table if not exists private.alert_key (
   created_at timestamptz not null default now()
 );
 
+-- The nightly UTR update on the owner's computer. Its key sees the name, country
+-- and UTR of that night's players only, and can change nothing but their UTR.
+create table if not exists private.utr_key (
+  only_one   boolean primary key default true check (only_one),
+  token_hash bytea not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists private.utr_checks (
+  player_id  uuid primary key references public.players (id) on delete cascade,
+  issued_at  timestamptz not null,       -- handed to the nightly update
+  checked_at timestamptz,                -- its answer came back
+  had        numeric(4,2),               -- the UTR before that answer
+  found      numeric(4,2),
+  result     text check (result in ('updated', 'same', 'big change', 'not matched'))
+);
+
 -- What a scout found, as it was that day. A deleted player leaves here as well.
 create table if not exists public.scouted_players (
   tournament_id uuid not null references public.tournaments (id) on delete cascade,
@@ -241,6 +258,8 @@ alter table public.tournaments enable row level security;
 alter table public.scouted_players enable row level security;
 alter table private.update_key enable row level security;
 alter table private.alert_key enable row level security;
+alter table private.utr_key enable row level security;
+alter table private.utr_checks enable row level security;
 alter table private.coach_links enable row level security;   -- and no policy at all
 alter table private.link_changes enable row level security;  -- the same
 
@@ -249,7 +268,7 @@ declare
   t text;
   can_force boolean := (select rolsuper or rolbypassrls from pg_catalog.pg_roles where rolname = current_user);
 begin
-  foreach t in array array['public.players', 'public.members', 'public.audit_log', 'public.tournaments', 'public.scouted_players', 'private.update_key', 'private.alert_key', 'private.coach_links', 'private.link_changes'] loop
+  foreach t in array array['public.players', 'public.members', 'public.audit_log', 'public.tournaments', 'public.scouted_players', 'private.update_key', 'private.alert_key', 'private.utr_key', 'private.utr_checks', 'private.coach_links', 'private.link_changes'] loop
     execute format('alter table %s %s row level security',
                    t, case when can_force then 'force' else 'no force' end);
   end loop;
@@ -883,7 +902,156 @@ begin
   end if;
   return query
     select t.name, t.starts, t.ends, t.url, t.requested_at from public.tournaments t
-    where t.scout = 'requested' order by t.requested_at;
+    where t.scout = 'requested' order by t.requested_at, t.name;
+end $$;
+
+-- A new key for the nightly UTR update or, with false, none.
+create or replace function public.set_utr_key(wanted boolean)
+returns text
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  token text;
+begin
+  perform private.require_owner();
+  delete from private.utr_key where only_one;
+  if wanted then
+    token := private.new_token();
+    insert into private.utr_key (token_hash) values (sha256(convert_to(token, 'UTF8')));
+  end if;
+  return token;
+end $$;
+
+create or replace function private.require_utr_key()
+returns void
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  token text;
+begin
+  begin
+    token := nullif(current_setting('request.headers', true), '')::jsonb ->> 'x-utr-key';
+  exception when others then
+    token := null;
+  end;
+  if token is null or token !~ '^[0-9a-f]{64}$' or not exists (
+      select 1 from private.utr_key k where k.token_hash = sha256(convert_to(token, 'UTF8'))) then
+    raise exception 'This key does not work.' using errcode = '42501';
+  end if;
+end $$;
+
+-- Tonight's players: a 25th of the list, those checked longest ago first, so
+-- everybody comes round within 4 weeks and missed nights are caught up. Asking
+-- again within 20 hours gives only what is still unanswered of the same ones.
+create or replace function public.utr_batch()
+returns table (id uuid, name text, country text, utr numeric)
+language plpgsql security definer set search_path = ''
+as $$
+#variable_conflict use_column
+begin
+  perform private.require_utr_key();
+  perform pg_advisory_xact_lock(hashtext('recruit_tracker.utr'));
+  if not exists (select 1 from private.utr_checks c where c.issued_at > clock_timestamp() - interval '20 hours') then
+    insert into private.utr_checks as n (player_id, issued_at)
+    select p.id, clock_timestamp()
+    from public.players p left join private.utr_checks c on c.player_id = p.id
+    where c.checked_at is null or c.checked_at < clock_timestamp() - interval '24 days'
+    order by c.checked_at nulls first, p.id
+    limit (select ceil(count(*) / 25.0) from public.players)
+    on conflict (player_id) do update set issued_at = excluded.issued_at;
+  end if;
+  return query
+    select p.id, p.name, p.country, p.utr
+    from private.utr_checks c join public.players p on p.id = c.player_id
+    where c.issued_at > clock_timestamp() - interval '20 hours' and (c.checked_at is null or c.checked_at < c.issued_at)
+    order by p.id;
+end $$;
+
+-- The answers, [{"id": ..., "utr": 9.5}], with "utr": null when the player
+-- could not be told apart. Only players handed out tonight, each once. A change
+-- of more than 1.00 is not saved but kept for the owner to look at.
+create or replace function public.save_utrs(rows jsonb)
+returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  item jsonb;
+  who uuid;
+  rating numeric;
+  p public.players%rowtype;
+  outcome text;
+  done jsonb := '{"updated": 0, "same": 0, "big change": 0, "not matched": 0}';
+begin
+  perform private.require_utr_key();
+  perform pg_advisory_xact_lock(hashtext('recruit_tracker.utr'));
+  if jsonb_typeof(rows) is distinct from 'array' or jsonb_array_length(rows) > 100 then
+    raise exception 'Send a list of at most 100 rows.' using errcode = '22023';
+  end if;
+  perform set_config('recruit_tracker.import', 'on', true);
+  for item in select value from jsonb_array_elements(rows) loop
+    begin
+      who := (item ->> 'id')::uuid;
+      rating := round((item ->> 'utr')::numeric, 2);
+    exception when others then
+      raise exception 'A row is not readable.' using errcode = '22023';
+    end;
+    if rating is not null and (rating >= 1 and rating <= 16.5) is not true then
+      raise exception 'A UTR is out of range.' using errcode = '22023';
+    end if;
+    perform 1 from private.utr_checks c where c.player_id = who
+      and c.issued_at > clock_timestamp() - interval '20 hours' and (c.checked_at is null or c.checked_at < c.issued_at);
+    continue when not found;
+    select * into p from public.players x where x.id = who for update;
+    outcome := case
+      when rating is null then 'not matched'
+      when p.utr is not distinct from rating then 'same'
+      when p.utr is not null and abs(p.utr - rating) > 1 then 'big change'
+      else 'updated' end;
+    if outcome = 'updated' then
+      update public.players x set utr = rating where x.id = who;
+    end if;
+    update private.utr_checks c set checked_at = clock_timestamp(), had = p.utr, found = rating, result = outcome
+      where c.player_id = who;
+    done := jsonb_set(done, array[outcome], to_jsonb((done ->> outcome)::int + 1));
+  end loop;
+  perform set_config('recruit_tracker.import', '', true);
+  return done;
+end $$;
+
+-- For the owner: when it last ran, and who to look at (until the UTR is changed).
+create or replace function public.utr_report()
+returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+begin
+  perform private.require_owner();
+  return jsonb_build_object(
+    'last_run', (select max(c.checked_at) from private.utr_checks c),
+    'look', (select coalesce(jsonb_agg(jsonb_build_object('name', p.name, 'country', p.country, 'utr', p.utr,
+                                                          'found', c.found, 'result', c.result) order by p.name), '[]')
+             from private.utr_checks c join public.players p on p.id = c.player_id
+             where c.result in ('big change', 'not matched') and p.utr is not distinct from c.had));
+end $$;
+
+-- For the email script: true when the update is on but nothing arrived for 3 days.
+create or replace function public.utr_late()
+returns boolean
+language plpgsql stable security definer set search_path = ''
+as $$
+declare
+  token text;
+begin
+  begin
+    token := nullif(current_setting('request.headers', true), '')::jsonb ->> 'x-alert-key';
+  exception when others then
+    token := null;
+  end;
+  if token is null or token !~ '^[0-9a-f]{64}$' or not exists (
+      select 1 from private.alert_key k where k.token_hash = sha256(convert_to(token, 'UTF8'))) then
+    raise exception 'This key does not work.' using errcode = '42501';
+  end if;
+  return exists (select 1 from private.utr_key k
+                 where greatest(k.created_at, (select max(c.checked_at) from private.utr_checks c)) < now() - interval '3 days');
 end $$;
 
 -- The Scout button (wanted = true) and taking it back (false). Editors, owners
@@ -1510,7 +1678,7 @@ create policy audit_log_select on public.audit_log for select to authenticated
 
 revoke all on table public.players, public.members, public.audit_log, public.tournaments, public.scouted_players
   from public, anon, authenticated, service_role;
-revoke all on table private.coach_links, private.link_changes, private.update_key, private.alert_key from public, anon, authenticated, service_role;
+revoke all on table private.coach_links, private.link_changes, private.update_key, private.alert_key, private.utr_key, private.utr_checks from public, anon, authenticated, service_role;
 revoke all on sequence public.audit_log_id_seq
   from public, anon, authenticated, service_role;
 
@@ -1537,6 +1705,11 @@ revoke all on function
   public.set_update_key(boolean),
   public.set_alert_key(boolean),
   public.open_scout_requests(),
+  public.set_utr_key(boolean),
+  public.utr_batch(),
+  public.save_utrs(jsonb),
+  public.utr_report(),
+  public.utr_late(),
   public.refresh_tournaments(jsonb),
   public.import_scout(uuid, jsonb, boolean),
   public.request_scout(uuid, boolean),
@@ -1557,6 +1730,8 @@ grant execute on function
   public.import_tournaments(jsonb),
   public.set_update_key(boolean),
   public.set_alert_key(boolean),
+  public.set_utr_key(boolean),
+  public.utr_report(),
   public.import_scout(uuid, jsonb, boolean),
   public.request_scout(uuid, boolean),
   public.verify_scout(uuid, boolean, timestamptz),
@@ -1573,7 +1748,8 @@ grant execute on function
 
 grant execute on function public.people_names(), public.open_coach_link(), public.request_scout(uuid, boolean),
   public.verify_scout(uuid, boolean, timestamptz),
-  public.refresh_tournaments(jsonb), public.open_scout_requests() to anon;
+  public.refresh_tournaments(jsonb), public.open_scout_requests(),
+  public.utr_batch(), public.save_utrs(jsonb), public.utr_late() to anon;
 
 -- Things created later by this same role start closed as well. (The PUBLIC
 -- right to run functions is a built-in default, which can only be removed for

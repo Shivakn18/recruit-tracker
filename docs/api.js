@@ -65,6 +65,9 @@ export const verifyScout = (id, wanted, seen) => rpc("verify_scout", { tournamen
 export const setUpdateKey = (wanted) => rpc("set_update_key", { wanted });
 /** The same for the script that emails the owner about Scout requests. */
 export const setAlertKey = (wanted) => rpc("set_alert_key", { wanted });
+/** The nightly UTR update on the owner's computer: its key, and what it wants looked at. */
+export const setUtrKey = (wanted) => rpc("set_utr_key", { wanted });
+export const utrReport = () => rpc("utr_report");
 export const importTournaments = (rows) => rpc("import_tournaments", { rows });
 /** preview: works out the counts and saves nothing. */
 export const importScout = (id, rows, preview) => rpc("import_scout", { tournament: id, rows, preview });

@@ -342,7 +342,7 @@ from unnest(array['editor', 'viewer', 'stranger', 'former', 'owner aal1', 'owner
 select test.fails('cannot call ' || split_part(f, '(', 1), a, 'select public.' || f, '42501', 'Only an owner%')
 from unnest(array['editor', 'viewer', 'stranger', 'former', 'owner aal1', 'owner noaal', 'owner oldclaim', 'owner downgraded',
        'owner nullaal', 'owner revoked', 'owner othersession', 'owner nosession', 'owner garbage', 'owner objsession']) as a,
-     unnest(array[$q$import_players('[]')$q$, $q$import_tournaments('[]')$q$, 'set_update_key(true)', 'set_alert_key(true)', $q$import_scout(gen_random_uuid(), '[]', false)$q$, 'list_members_setup()', $q$add_member('newcomer@example.com', 'New', 'owner')$q$,
+     unnest(array[$q$import_players('[]')$q$, $q$import_tournaments('[]')$q$, 'set_update_key(true)', 'set_alert_key(true)', 'set_utr_key(true)', 'utr_report()', $q$import_scout(gen_random_uuid(), '[]', false)$q$, 'list_members_setup()', $q$add_member('newcomer@example.com', 'New', 'owner')$q$,
                   $q$set_member('00000000-0000-4000-8000-000000000002', 'owner', true)$q$]) as f;
 
 -- The secret key: no privilege on anything. (Without a login: see coach links.)
@@ -524,7 +524,7 @@ from unnest(array['anon', 'anon +canedit', 'anon +viewonly']) as a, unnest(array
                   'select * from private.link_changes', 'delete from private.link_changes', 'select public.undo_link_changes(gen_random_uuid(), now())',
                   'select * from auth.users', 'select * from auth.sessions', 'select * from auth.mfa_factors',
                   $q$select public.import_players('[]')$q$, 'select * from public.list_members_setup()', 'select * from public.list_coach_links()',
-                  $q$select public.import_tournaments('[]')$q$, 'select public.set_update_key(true)', 'select * from private.update_key', 'select public.set_alert_key(true)', 'select * from private.alert_key', $q$select private.save_tournaments('[]')$q$, $q$select public.import_scout(gen_random_uuid(), '[]', true)$q$,
+                  $q$select public.import_tournaments('[]')$q$, 'select public.set_update_key(true)', 'select * from private.update_key', 'select public.set_alert_key(true)', 'select * from private.alert_key', 'select public.set_utr_key(true)', 'select public.utr_report()', 'select * from private.utr_key', 'select * from private.utr_checks', $q$select private.save_tournaments('[]')$q$, $q$select public.import_scout(gen_random_uuid(), '[]', true)$q$,
                   $q$select public.add_member('newcomer@example.com', 'New', 'owner')$q$,
                   $q$select public.set_member('00000000-0000-4000-8000-000000000002', 'owner', true)$q$,
                   $q$select public.create_coach_link('New', 'editor')$q$, 'select public.replace_coach_link(gen_random_uuid())',
@@ -826,7 +826,7 @@ begin
     ('alertasupdate', jsonb_build_object('x-update-key', got)::text, got), ('alertaslink', jsonb_build_object('x-coach-link', got)::text, got),
     ('badalert', jsonb_build_object('x-alert-key', repeat('a', 64))::text, repeat('a', 64));
 end $$;
-select test.value('the email script sees the open requests', 'anon +alert', 'select string_agg(name, $q$,$q$) from public.open_scout_requests()', 'Renamed,Open i');
+select test.value('the email script sees the open requests', 'anon +alert', 'select string_agg(name, $q$,$q$ order by name) from public.open_scout_requests()', 'Open i,Renamed');
 select test.fails('no request list', a, 'select * from public.open_scout_requests()', '42501', '%')
 from unnest(array['anon', 'anon +canedit', 'anon +badalert', 'anon +alertaslink', 'anon +alertasupdate', 'owner', 'editor', 'service +alert']) as a;
 select test.rows('the alert key sees no ' || t, 'anon +alert', 'select * from public.' || t, 0) from unnest(array['players', 'tournaments', 'scouted_players']) as t;
@@ -976,10 +976,60 @@ delete from auth.users where email = 'former@example.com';
 select test.rows('deleted account is no longer a member', 'owner', $q$ select * from public.members where display_name = 'Fay Former' $q$, 0);
 select test.value('and that is logged', 'owner', $q$ select action || (before ->> 'display_name') from public.audit_log order by id desc limit 1 $q$, 'memberFay Former');
 
+-- The nightly UTR update.
+do $$
+declare got text; alert text;
+begin
+  perform test.become('owner');
+  got := public.set_utr_key(true);
+  alert := public.set_alert_key(true);
+  perform test.done();
+  insert into test.headers values ('utr', jsonb_build_object('x-utr-key', got)::text, got),
+    ('badutr', jsonb_build_object('x-utr-key', repeat('c', 64))::text, repeat('c', 64)),
+    ('utrasalert', jsonb_build_object('x-alert-key', got)::text, got),
+    ('alert2', jsonb_build_object('x-alert-key', alert)::text, alert), ('alertasutr', jsonb_build_object('x-utr-key', alert)::text, alert);
+end $$;
+select test.fails('no utr batch', a, 'select * from public.utr_batch()', '42501', '%')
+from unnest(array['anon', 'anon +badutr', 'anon +utrasalert', 'anon +alertasutr', 'owner', 'editor', 'service +utr']) as a;
+select test.fails('no utr saving', a, $q$ select public.save_utrs('[]') $q$, '42501', '%')
+from unnest(array['anon', 'anon +badutr', 'anon +canedit', 'owner', 'service +utr']) as a;
+select test.rows('the utr key sees no ' || t, 'anon +utr', 'select * from public.' || t, 0) from unnest(array['players', 'tournaments', 'scouted_players']) as t;
+select test.fails('the utr key cannot add players', 'anon +utr', $q$ insert into public.players (name) values ('Not Allowed') $q$, '42501');
+select test.value('a 25th of the list', 'anon +utr',
+  'select count(*) = (select count(*) from public.utr_batch()) and count(*) > 0 from public.utr_batch()', 'true');
+create temp table utr_test as
+  select c.player_id as id, p.utr, p.status, p.notes, p.class_year, row_number() over (order by c.player_id) as n
+  from private.utr_checks c join public.players p on p.id = c.player_id;
+grant select on utr_test to anon, authenticated;
+update public.players set utr = 5 where id in (select id from utr_test);
+select test.value('a small change is saved', 'anon +utr',
+  $q$ select public.save_utrs((select jsonb_agg(jsonb_build_object('id', id, 'utr', 5.4)) from utr_test where n = 1)) ->> 'updated' $q$, '1');
+select test.value('only the utr moved', 'owner',
+  $q$ select p.utr = 5.4 and p.status = t.status and p.notes = t.notes and p.class_year is not distinct from t.class_year
+      from public.players p join utr_test t using (id) where t.n = 1 $q$, 'true');
+select test.value('each player once a night', 'anon +utr',
+  $q$ select public.save_utrs((select jsonb_agg(jsonb_build_object('id', id, 'utr', 5.9)) from utr_test where n = 1)) ->> 'updated' $q$, '0');
+select test.value('not handed out, not touched', 'anon +utr',
+  $q$ select public.save_utrs('[{"id": "00000000-0000-4000-8000-0000000000ff", "utr": 9}]') ->> 'updated' $q$, '0');
+select test.fails('nonsense is refused', 'anon +utr', $q$ select public.save_utrs('[{"id": "x", "utr": 9}]') $q$, '22023', '%');
+select test.value('the report starts empty', 'owner', $q$ select public.utr_report() -> 'look' $q$, '[]');
+update private.utr_checks set checked_at = null, result = null where player_id = (select id from utr_test where n = 1);
+select test.value('a big change is held', 'anon +utr',
+  $q$ select public.save_utrs((select jsonb_agg(jsonb_build_object('id', id, 'utr', 9)) from utr_test where n = 1)) ->> 'big change' $q$, '1');
+select test.value('and not saved', 'owner', $q$ select p.utr from public.players p join utr_test t using (id) where t.n = 1 $q$, '5.40');
+select test.value('and reported', 'owner', $q$ select jsonb_array_length(public.utr_report() -> 'look') $q$, '1');
+select test.value('not late', 'anon +alert2', 'select public.utr_late()', 'false');
+update private.utr_key set created_at = now() - interval '9 days';
+update private.utr_checks set checked_at = now() - interval '4 days' where checked_at is not null;
+select test.value('late after 3 quiet days', 'anon +alert2', 'select public.utr_late()', 'true');
+select test.fails('the utr key cannot ask that', 'anon +utr', 'select public.utr_late()', '42501', '%');
+select test.value('turns it off', 'owner', 'select public.set_utr_key(false) is null', 'true');
+select test.fails('the utr key is dead', 'anon +utr', 'select * from public.utr_batch()', '42501', '%does not work%');
+
 -- ------------------------------------------------------- the catalog itself ----
 select test.note('RLS is on: ' || relname, relrowsecurity
     and relforcerowsecurity = (select rolbypassrls from pg_roles where rolname = 'hosted_postgres'), 'enable/force')
-from pg_class where oid in ('public.players'::regclass, 'public.members'::regclass, 'public.audit_log'::regclass, 'public.tournaments'::regclass, 'public.scouted_players'::regclass, 'private.update_key'::regclass, 'private.alert_key'::regclass, 'private.coach_links'::regclass, 'private.link_changes'::regclass);
+from pg_class where oid in ('public.players'::regclass, 'public.members'::regclass, 'public.audit_log'::regclass, 'public.tournaments'::regclass, 'public.scouted_players'::regclass, 'private.update_key'::regclass, 'private.alert_key'::regclass, 'private.utr_key'::regclass, 'private.utr_checks'::regclass, 'private.coach_links'::regclass, 'private.link_changes'::regclass);
 select test.note('no table or column privilege: ' || r || ' ' || c.relname || ' ' || p,
     not has_table_privilege(r, c.oid, p) and not (p <> 'DELETE' and p <> 'TRUNCATE' and p <> 'TRIGGER' and has_any_column_privilege(r, c.oid, p)), 'catalog')
 from unnest(array['anon', 'service_role']) as r, pg_class c,
@@ -993,12 +1043,12 @@ select test.note('exactly the contract''s writable columns: ' || r || ' ' || p,
        and has_column_privilege(r, attrelid, attnum, p))
     = 'name,country,utr,class_year,class_note,committed,college,instagram,status,notes,age_group', 'catalog')
 from unnest(array['INSERT', 'UPDATE']) as p, unnest(array['anon', 'authenticated']) as r;
-select test.note('function closed to service_role, to anon but for seven, fixed search_path: ' || p.proname,
-    has_function_privilege('anon', p.oid, 'execute') = (p.proname in ('link_role', 'open_coach_link', 'people_names', 'request_scout', 'verify_scout', 'refresh_tournaments', 'open_scout_requests')) and not has_function_privilege('service_role', p.oid, 'execute')
+select test.note('function closed to service_role, to anon but for ten, fixed search_path: ' || p.proname,
+    has_function_privilege('anon', p.oid, 'execute') = (p.proname in ('link_role', 'open_coach_link', 'people_names', 'request_scout', 'verify_scout', 'refresh_tournaments', 'open_scout_requests', 'utr_batch', 'save_utrs', 'utr_late')) and not has_function_privilege('service_role', p.oid, 'execute')
     and 'search_path=""' = any (p.proconfig), p.proconfig::text)
 from pg_proc p where p.pronamespace in ('public'::regnamespace, 'private'::regnamespace);
 select test.note('functions a signed-in user may call',
-    string_agg(p.proname, ',' order by p.proname) = 'add_member,create_coach_link,has_role,import_players,import_scout,import_tournaments,list_coach_links,list_members_setup,people_names,replace_coach_link,request_scout,set_alert_key,set_coach_link,set_member,set_update_key,undo_link_changes,verify_scout', string_agg(p.proname, ','))
+    string_agg(p.proname, ',' order by p.proname) = 'add_member,create_coach_link,has_role,import_players,import_scout,import_tournaments,list_coach_links,list_members_setup,people_names,replace_coach_link,request_scout,set_alert_key,set_coach_link,set_member,set_update_key,set_utr_key,undo_link_changes,utr_report,verify_scout', string_agg(p.proname, ','))
 from pg_proc p where p.pronamespace in ('public'::regnamespace, 'private'::regnamespace) and has_function_privilege('authenticated', p.oid, 'execute');
 select test.note('index for updated_at polling', to_regclass('public.players_updated_at_idx') is not null, 'catalog');
 

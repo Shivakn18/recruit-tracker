@@ -257,6 +257,7 @@ class Store:
                 self.members[uid] = {"user_id": uid, "display_name": name, "role": role, "active": active,
                                      "created_at": stamp(), "approved_at": stamp() if secret else None}
         self.tournaments, self.scouted, self.update_key, self.alert_key = {}, [], None, None
+        self.utr_key, self.utr_made, self.utr_checks = None, 0, {}
         for row in invented_tournaments():
             self.add_tournament(row)
         self.coach_links = {}
@@ -970,7 +971,7 @@ class Handler(BaseHTTPRequestHandler):
                    [("Content-Range", f"{span}/{total if counted else '*'}")])
 
     def rpc(self, store, name, uid, role):
-        signatures = {"import_players": {"rows"}, "import_tournaments": {"rows"}, "refresh_tournaments": {"rows"}, "set_update_key": {"wanted"}, "set_alert_key": {"wanted"}, "open_scout_requests": set(), "request_scout": {"tournament", "wanted"}, "verify_scout": {"tournament", "wanted", "seen"},
+        signatures = {"import_players": {"rows"}, "import_tournaments": {"rows"}, "refresh_tournaments": {"rows"}, "set_update_key": {"wanted"}, "set_alert_key": {"wanted"}, "open_scout_requests": set(), "set_utr_key": {"wanted"}, "utr_batch": set(), "save_utrs": {"rows"}, "utr_report": set(), "utr_late": set(), "request_scout": {"tournament", "wanted"}, "verify_scout": {"tournament", "wanted", "seen"},
                       "import_scout": {"tournament", "rows", "preview"}, "add_member": {"member_email", "member_name", "member_role"},
                       "set_member": {"member_id", "member_role", "member_active"}, "list_members_setup": set(),
                       "open_coach_link": set(), "people_names": set(), "list_coach_links": set(),
@@ -1008,6 +1009,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise self.refused("This key does not work.")
             wanted = sorted((t for t in store.tournaments.values() if t["scout"] == "requested"), key=lambda t: t["requested_at"])
             return self.reply(200, [{c: t[c] for c in ("name", "starts", "ends", "url", "requested_at")} for t in wanted])
+        if name in ("utr_batch", "save_utrs"):
+            if not self.anon or not store.utr_key or token_hash(self.headers.get("x-utr-key", "")) != store.utr_key:
+                raise self.refused("This key does not work.")
+            return self.reply(200, self.utr_batch(store) if name == "utr_batch" else self.save_utrs(store, body["rows"]))
+        if name == "utr_late":
+            if not self.anon or not store.alert_key or token_hash(self.headers.get("x-alert-key", "")) != store.alert_key:
+                raise self.refused("This key does not work.")
+            last = max([store.utr_made] + [c["checked"] for c in store.utr_checks.values() if c["checked"]])
+            return self.reply(200, bool(store.utr_key) and time.time() - last > 3 * 86400)
         if name == "request_scout":
             return self.request_scout(store, uid, role, body)
         if name == "verify_scout":
@@ -1026,6 +1036,17 @@ class Handler(BaseHTTPRequestHandler):
             token = secrets.token_hex(32) if body["wanted"] else None
             store.update_key = token and token_hash(token)
             return self.reply(200, token)
+        if name == "set_utr_key":
+            token = secrets.token_hex(32) if body["wanted"] else None
+            store.utr_key, store.utr_made = token and token_hash(token), time.time()
+            return self.reply(200, token)
+        if name == "utr_report":
+            checks = [(store.players.get(i), c) for i, c in store.utr_checks.items()]
+            look = [{"name": p["name"], "country": p["country"], "utr": p["utr"], "found": c["found"], "result": c["result"]}
+                    for p, c in checks if p and c["result"] in ("big change", "not matched") and p["utr"] == c["had"]]
+            last = max((c["checked"] for _, c in checks if c["checked"]), default=None)
+            return self.reply(200, {"last_run": last and stamp(datetime.fromtimestamp(last, timezone.utc)),
+                                    "look": sorted(look, key=lambda p: p["name"])})
         if name == "set_alert_key":
             token = secrets.token_hex(32) if body["wanted"] else None
             store.alert_key = token and token_hash(token)
@@ -1296,6 +1317,37 @@ class Handler(BaseHTTPRequestHandler):
                     counts["unchanged"] += 1
             return counts
         return self.all_or_nothing(store, work)
+
+    def utr_batch(self, store):
+        now = time.time()
+        if not any(c["issued"] > now - 72000 for c in store.utr_checks.values()):
+            due = sorted((c["checked"] or 0, i) for i in store.players
+                         for c in [store.utr_checks.get(i, {"checked": None})]
+                         if not c["checked"] or c["checked"] < now - 24 * 86400)
+            for _, i in due[:-(-len(store.players) // 25)]:
+                store.utr_checks.setdefault(i, {"checked": None, "had": None, "found": None, "result": None})["issued"] = now
+        return [{c: store.players[i][c] for c in ("id", "name", "country", "utr")} for i, c in sorted(store.utr_checks.items())
+                if i in store.players and c["issued"] > now - 72000 and (not c["checked"] or c["checked"] < c["issued"])]
+
+    def save_utrs(self, store, rows):
+        if not isinstance(rows, list) or len(rows) > 100:
+            raise bad("Send a list of at most 100 rows.")
+        done, now = {"updated": 0, "same": 0, "big change": 0, "not matched": 0}, time.time()
+        for row in rows:
+            c = store.utr_checks.get(row.get("id"))
+            if not c or c["issued"] <= now - 72000 or (c["checked"] and c["checked"] >= c["issued"]):
+                continue
+            player, utr = store.players[row["id"]], row.get("utr")
+            if utr is not None and not 1 <= utr <= 16.5:
+                raise bad("A UTR is out of range.")
+            old = player["utr"]
+            result = ("not matched" if utr is None else "same" if old is not None and float(old) == utr
+                      else "big change" if old is not None and abs(float(old) - utr) > 1 else "updated")
+            if result == "updated":
+                store.save(None, {"utr": utr}, player, by_hand=False)
+            c.update(checked=now, had=old, found=utr, result=result)
+            done[result] += 1
+        return done
 
     # -- helpers for tests ---------------------------------------------------
     def helper(self, store, route):

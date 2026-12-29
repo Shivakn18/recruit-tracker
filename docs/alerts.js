@@ -21,6 +21,7 @@ function stop() {
 }
 
 function check() {
+  utrWarning();
   const answer = UrlFetchApp.fetch(API + "/rest/v1/rpc/open_scout_requests", {
     method: "post", contentType: "application/json", payload: "{}",
     headers: { apikey: PUBLIC_KEY, "x-alert-key": KEY },
@@ -37,6 +38,20 @@ function check() {
     memory.setProperty("sent", JSON.stringify(sent));
   });
   memory.setProperty("sent", JSON.stringify(sent));
+}
+
+// One email, and at most one every 3 days, while the nightly UTR update is on but nothing arrives from it.
+function utrWarning() {
+  const answer = UrlFetchApp.fetch(API + "/rest/v1/rpc/utr_late", {
+    method: "post", contentType: "application/json", payload: "{}",
+    headers: { apikey: PUBLIC_KEY, "x-alert-key": KEY },
+  });
+  if (JSON.parse(answer.getContentText()) !== true) return;
+  const memory = PropertiesService.getScriptProperties();
+  if (Date.now() - Number(memory.getProperty("utrWarned") || 0) < 3 * 86400000) return;
+  email("The nightly UTR update has stopped", ["No new UTRs have arrived for 3 days.",
+    "Check that your Mac is plugged in and open at 9 p.m., then ask Claude to look.", SITE]);
+  memory.setProperty("utrWarned", String(Date.now()));
 }
 
 function testEmail() {

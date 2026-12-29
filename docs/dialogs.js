@@ -313,6 +313,44 @@ export function openAlerts() {
       el("button", { type: "button", onclick: run(false) }, "Turn off"), closeButton())), { wide: true });
 }
 
+/** The key of the nightly UTR update, and the players it did not dare to change. */
+export function openNightlyUtr() {
+  const line = errorLine();
+  const news = el("p", { role: "status" });
+  const found = el("div", {});
+  const run = (wanted) => async (event) => {
+    event.target.disabled = true;
+    report(line, "");
+    try {
+      const key = await api.setUtrKey(wanted);
+      if (key) saveText("recruit-tracker-utr-key.txt", key);
+      news.textContent = key ? "The key is in your Downloads folder. Leave it there: the nightly update takes it from there and puts it away. Never send it to anyone."
+        : "The nightly UTR update can no longer change anything.";
+    } catch (error) {
+      if (!error.sessionEnded) report(line, error.message);
+    }
+    event.target.disabled = false;
+  };
+  const show = async () => {
+    try {
+      const { last_run: last, look } = await api.utrReport();
+      found.replaceChildren(el("p", {}, last ? `Last run: ${new Date(last).toLocaleString()}.` : "It has not run yet."),
+        ...(look.length ? [el("p", {}, `To look at (${look.length}). These kept their old UTR:`),
+          el("ul", {}, ...look.map((p) => el("li", {}, `${inSentence(p.name)}${p.country ? ` (${p.country})` : ""}: ` +
+            (p.result === "big change" ? `${p.utr} now, UTR shows ${p.found}` : "not found, or more than one with this name"))))] : []));
+    } catch (error) {
+      if (!error.sessionEnded) report(line, error.message);
+    }
+  };
+  openDialog("Nightly UTR update", el("div", {},
+    el("p", {}, "Your Mac can check a few UTRs every night, so that every player is checked every 4 weeks. For that it needs a key. The key can only change UTRs. It sees the name, country and UTR of that night's players, nothing else."),
+    el("p", {}, "A new key replaces the one before."), line, news, found,
+    el("div", { class: "actions" },
+      el("button", { type: "button", class: "primary", onclick: run(true) }, "Create key"),
+      el("button", { type: "button", onclick: run(false) }, "Turn off"), closeButton())), { wide: true });
+  show();
+}
+
 /** The files Claude makes: the tournament calendars, or what a scout found. */
 export function openTournamentImport() {
   const result = el("div", { "aria-live": "polite" });
