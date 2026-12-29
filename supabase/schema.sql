@@ -187,6 +187,8 @@ create table if not exists private.utr_checks (
   found      numeric(4,2),
   result     text check (result in ('updated', 'same', 'big change', 'not matched'))
 );
+-- When an import or a scout last brought this player's UTR.
+alter table private.utr_checks add column if not exists fresh_at timestamptz;
 
 -- What a scout found, as it was that day. A deleted player leaves here as well.
 create table if not exists public.scouted_players (
@@ -608,6 +610,16 @@ end $$;
 -- Row numbers in errors count data rows from 1 (a CSV header is not counted).
 -- Any error undoes the whole import. A player listed twice in one file is
 -- handled in order: the second row is treated as an existing player.
+-- An import or a scout just brought this UTR: the nightly update takes the
+-- player last. 'epoch' so that tonight's batch is still handed out.
+create or replace function private.utr_fresh(player uuid)
+returns void language sql security definer set search_path = ''
+as $$
+  insert into private.utr_checks as c (player_id, issued_at, fresh_at)
+  values (player, 'epoch', clock_timestamp())
+  on conflict (player_id) do update set fresh_at = excluded.fresh_at;
+$$;
+
 create or replace function public.import_players(rows jsonb)
 returns jsonb
 language plpgsql security definer set search_path = ''
@@ -719,7 +731,9 @@ begin
       insert into public.players
         (name, country, utr, class_year, class_note, committed, college, instagram, status, notes, age_group)
       values
-        (v_name, v_country, v_utr, v_class_year, v_class_note, v_committed, v_college, v_instagram, v_status, v_notes, v_age_group);
+        (v_name, v_country, v_utr, v_class_year, v_class_note, v_committed, v_college, v_instagram, v_status, v_notes, v_age_group)
+      returning * into cur;
+      if v_utr is not null then perform private.utr_fresh(cur.id); end if;
       n_inserted := n_inserted + 1;
       continue;
     end if;
@@ -738,6 +752,7 @@ begin
     end if;
     if not cur.kept ? 'instagram' then want.instagram := coalesce(cur.instagram, v_instagram); end if;
     if not cur.kept ? 'age_group' then want.age_group := coalesce(cur.age_group, v_age_group); end if;
+    if v_utr is not null then perform private.utr_fresh(cur.id); end if;
 
     if want is not distinct from cur then
       n_unchanged := n_unchanged + 1;
@@ -955,8 +970,8 @@ begin
     insert into private.utr_checks as n (player_id, issued_at)
     select p.id, clock_timestamp()
     from public.players p left join private.utr_checks c on c.player_id = p.id
-    where c.checked_at is null or c.checked_at < clock_timestamp() - interval '24 days'
-    order by c.checked_at nulls first, p.id
+    where coalesce(greatest(c.checked_at, c.fresh_at), 'epoch') < clock_timestamp() - interval '24 days'
+    order by greatest(c.checked_at, c.fresh_at) nulls first, p.id
     limit (select ceil(count(*) / 25.0) from public.players)
     on conflict (player_id) do update set issued_at = excluded.issued_at;
   end if;
@@ -964,6 +979,7 @@ begin
     select p.id, p.name, p.country, p.utr
     from private.utr_checks c join public.players p on p.id = c.player_id
     where c.issued_at > clock_timestamp() - interval '20 hours' and (c.checked_at is null or c.checked_at < c.issued_at)
+      and (c.fresh_at is null or c.fresh_at < c.issued_at)
     order by p.id;
 end $$;
 
@@ -999,7 +1015,8 @@ begin
       raise exception 'A UTR is out of range.' using errcode = '22023';
     end if;
     perform 1 from private.utr_checks c where c.player_id = who
-      and c.issued_at > clock_timestamp() - interval '20 hours' and (c.checked_at is null or c.checked_at < c.issued_at);
+      and c.issued_at > clock_timestamp() - interval '20 hours' and (c.checked_at is null or c.checked_at < c.issued_at)
+      and (c.fresh_at is null or c.fresh_at < c.issued_at);
     continue when not found;
     select * into p from public.players x where x.id = who for update;
     outcome := case
@@ -1030,7 +1047,8 @@ begin
     'look', (select coalesce(jsonb_agg(jsonb_build_object('name', p.name, 'country', p.country, 'utr', p.utr,
                                                           'found', c.found, 'result', c.result) order by p.name), '[]')
              from private.utr_checks c join public.players p on p.id = c.player_id
-             where c.result in ('big change', 'not matched') and p.utr is not distinct from c.had));
+             where c.result in ('big change', 'not matched') and p.utr is not distinct from c.had
+               and (c.fresh_at is null or c.fresh_at < c.checked_at)));
 end $$;
 
 -- For the email script: true when the update is on but nothing arrived for 3 days.
@@ -1274,6 +1292,7 @@ begin
         end if;
         v_outcome := case when v_changes <> '{}' then 'updated' else 'same' end;
       end if;
+      if v_utr is not null then perform private.utr_fresh(want.id); end if;
       if seen ? want.id::text then
         -- Before = the value before the first of the changes.
         select coalesce(jsonb_object_agg(k, jsonb_build_array(coalesce(was -> k, v_changes -> k) -> 0, coalesce(v_changes -> k, was -> k) -> 1)), '{}')

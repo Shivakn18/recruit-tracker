@@ -937,10 +937,12 @@ class Handler(BaseHTTPRequestHandler):
     def all_or_nothing(self, store, work):
         players, audit = dict(store.players), list(store.audit)
         tournaments, scouted = {k: dict(t) for k, t in store.tournaments.items()}, list(store.scouted)
+        checks = {k: dict(c) for k, c in store.utr_checks.items()}
         try:
             return work()
         except (ApiError, Undo) as stop:
             store.players, store.audit, store.tournaments, store.scouted = players, audit, tournaments, scouted
+            store.utr_checks = checks
             if isinstance(stop, Undo):
                 return stop.args[0]
             raise
@@ -1043,7 +1045,7 @@ class Handler(BaseHTTPRequestHandler):
         if name == "utr_report":
             checks = [(store.players.get(i), c) for i, c in store.utr_checks.items()]
             look = [{"name": p["name"], "country": p["country"], "utr": p["utr"], "found": c["found"], "result": c["result"]}
-                    for p, c in checks if p and c["result"] in ("big change", "not matched") and p["utr"] == c["had"]]
+                    for p, c in checks if p and c["result"] in ("big change", "not matched") and p["utr"] == c["had"] and c.get("fresh", 0) < c["checked"]]
             last = max((c["checked"] for _, c in checks if c["checked"]), default=None)
             return self.reply(200, {"last_run": last and stamp(datetime.fromtimestamp(last, timezone.utc)),
                                     "look": sorted(look, key=lambda p: p["name"])})
@@ -1268,6 +1270,8 @@ class Handler(BaseHTTPRequestHandler):
                 new = store.save(uid, want, old, by_hand=False) if want else old
                 changes = {c: [old[c], v] for c, v in want.items() if c not in ("age_group", "class_note")}
                 outcome = "updated" if changes else "same"
+            if row["utr"] is not None:
+                self.utr_fresh(store, new["id"])
             if new["id"] in seen:
                 was, before = seen[new["id"]]
                 changes = {c: [(before.get(c) or changes.get(c))[0], (changes.get(c) or before.get(c))[1]] for c in {*before, *changes} - {*not_used}}
@@ -1302,11 +1306,14 @@ class Handler(BaseHTTPRequestHandler):
                 old = store.players.get(index.get(key))
                 if not old:
                     index[key] = store.save(uid, row, by_hand=False)["id"]
+                    if row["utr"] is not None:
+                        self.utr_fresh(store, index[key])
                     counts["inserted"] += 1
                     continue
                 want = {}
                 if row["utr"] is not None:
                     want["utr"] = row["utr"]
+                    self.utr_fresh(store, old["id"])
                 for column in ("class_year", "class_note", "college", "committed", "instagram", "age_group"):
                     if not old[column] and row[column] and column not in old["kept"]:
                         want[column] = row[column]
@@ -1321,13 +1328,17 @@ class Handler(BaseHTTPRequestHandler):
     def utr_batch(self, store):
         now = time.time()
         if not any(c["issued"] > now - 72000 for c in store.utr_checks.values()):
-            due = sorted((c["checked"] or 0, i) for i in store.players
-                         for c in [store.utr_checks.get(i, {"checked": None})]
-                         if not c["checked"] or c["checked"] < now - 24 * 86400)
+            last = lambda i: max(store.utr_checks.get(i, {}).get(k) or 0 for k in ("checked", "fresh"))
+            due = sorted((last(i), i) for i in store.players if last(i) < now - 24 * 86400)
             for _, i in due[:-(-len(store.players) // 25)]:
                 store.utr_checks.setdefault(i, {"checked": None, "had": None, "found": None, "result": None})["issued"] = now
         return [{c: store.players[i][c] for c in ("id", "name", "country", "utr")} for i, c in sorted(store.utr_checks.items())
-                if i in store.players and c["issued"] > now - 72000 and (not c["checked"] or c["checked"] < c["issued"])]
+                if i in store.players and c["issued"] > now - 72000 and (not c["checked"] or c["checked"] < c["issued"])
+                and c.get("fresh", 0) < c["issued"]]
+
+    def utr_fresh(self, store, i):
+        c = store.utr_checks.setdefault(i, {"issued": 0, "checked": None, "had": None, "found": None, "result": None})
+        c["fresh"] = time.time()
 
     def save_utrs(self, store, rows):
         if not isinstance(rows, list) or len(rows) > 100:
@@ -1335,7 +1346,7 @@ class Handler(BaseHTTPRequestHandler):
         done, now = {"updated": 0, "same": 0, "big change": 0, "not matched": 0}, time.time()
         for row in rows:
             c = store.utr_checks.get(row.get("id"))
-            if not c or c["issued"] <= now - 72000 or (c["checked"] and c["checked"] >= c["issued"]):
+            if not c or c["issued"] <= now - 72000 or (c["checked"] and c["checked"] >= c["issued"]) or c.get("fresh", 0) >= c["issued"]:
                 continue
             player, utr = store.players[row["id"]], row.get("utr")
             if utr is not None and not 1 <= utr <= 16.5:

@@ -999,7 +999,8 @@ select test.value('a 25th of the list', 'anon +utr',
   'select count(*) = (select count(*) from public.utr_batch()) and count(*) > 0 from public.utr_batch()', 'true');
 create temp table utr_test as
   select c.player_id as id, p.utr, p.status, p.notes, p.class_year, row_number() over (order by c.player_id) as n
-  from private.utr_checks c join public.players p on p.id = c.player_id;
+  from private.utr_checks c join public.players p on p.id = c.player_id
+  where c.issued_at > 'epoch';
 grant select on utr_test to anon, authenticated;
 update public.players set utr = 5 where id in (select id from utr_test);
 select test.value('a small change is saved', 'anon +utr',
@@ -1023,6 +1024,29 @@ update private.utr_key set created_at = now() - interval '9 days';
 update private.utr_checks set checked_at = now() - interval '4 days' where checked_at is not null;
 select test.value('late after 3 quiet days', 'anon +alert2', 'select public.utr_late()', 'true');
 select test.fails('the utr key cannot ask that', 'anon +utr', 'select public.utr_late()', '42501', '%');
+-- A UTR that an import just brought goes to the back of the line.
+delete from private.utr_checks;
+select test.value('imports a new player with a utr', 'owner',
+  $q$ select public.import_players('[{"name": "Fiona Fresh", "country": "USA", "utr": 8, "age_group": "U18"}]') ->> 'inserted' $q$, '1');
+select test.note('she is marked as fresh', fresh_at is not null and checked_at is null and issued_at = 'epoch', 'utr_checks')
+from private.utr_checks c join public.players p on p.id = c.player_id where p.name = 'Fiona Fresh';
+select test.value('and tonight still has its batch, without her', 'anon +utr',
+  $q$ select count(*) > 0 and count(*) filter (where name = 'Fiona Fresh') = 0 from public.utr_batch() $q$, 'true');
+create temp table fresh_test as
+  select p.id, p.name, p.country from private.utr_checks c join public.players p on p.id = c.player_id
+  where c.issued_at > now() - interval '1 hour' order by p.id limit 1;
+grant select on fresh_test to anon, authenticated;
+select test.value('imports a utr for one of tonight''s players', 'owner',
+  $q$ select public.import_players((select jsonb_agg(jsonb_build_object('name', name, 'country', country, 'utr', 6, 'age_group', 'U18')) from fresh_test)) ->> 'inserted' $q$, '0');
+select test.value('that player is no longer handed out', 'anon +utr',
+  'select count(*) from public.utr_batch() where id in (select id from fresh_test)', '0');
+select test.value('and a late answer is ignored', 'anon +utr',
+  $q$ select public.save_utrs((select jsonb_agg(jsonb_build_object('id', id, 'utr', 6.3)) from fresh_test)) ->> 'updated' $q$, '0');
+select test.value('an import is not a run of the update', 'owner', $q$ select public.utr_report() ->> 'last_run' is null $q$, 'true');
+delete from private.utr_checks;
+insert into private.utr_checks (player_id, issued_at, fresh_at)
+  select id, 'epoch', case when name = 'Fiona Fresh' then now() - interval '25 days' else now() end from public.players;
+select test.value('due again after four weeks', 'anon +utr', $q$ select string_agg(name, ',') from public.utr_batch() $q$, 'Fiona Fresh');
 select test.value('turns it off', 'owner', 'select public.set_utr_key(false) is null', 'true');
 select test.fails('the utr key is dead', 'anon +utr', 'select * from public.utr_batch()', '42501', '%does not work%');
 
