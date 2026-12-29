@@ -179,6 +179,14 @@ create table if not exists private.utr_key (
   created_at timestamptz not null default now()
 );
 
+-- The player list for the lookups on the owner's computer, so that nobody has to
+-- export a file. Its key reads name, country and UTR, and can change nothing.
+create table if not exists private.list_key (
+  only_one   boolean primary key default true check (only_one),
+  token_hash bytea not null,
+  created_at timestamptz not null default now()
+);
+
 create table if not exists private.utr_checks (
   player_id  uuid primary key references public.players (id) on delete cascade,
   issued_at  timestamptz not null,       -- handed to the nightly update
@@ -261,6 +269,7 @@ alter table public.scouted_players enable row level security;
 alter table private.update_key enable row level security;
 alter table private.alert_key enable row level security;
 alter table private.utr_key enable row level security;
+alter table private.list_key enable row level security;
 alter table private.utr_checks enable row level security;
 alter table private.coach_links enable row level security;   -- and no policy at all
 alter table private.link_changes enable row level security;  -- the same
@@ -270,7 +279,7 @@ declare
   t text;
   can_force boolean := (select rolsuper or rolbypassrls from pg_catalog.pg_roles where rolname = current_user);
 begin
-  foreach t in array array['public.players', 'public.members', 'public.audit_log', 'public.tournaments', 'public.scouted_players', 'private.update_key', 'private.alert_key', 'private.utr_key', 'private.utr_checks', 'private.coach_links', 'private.link_changes'] loop
+  foreach t in array array['public.players', 'public.members', 'public.audit_log', 'public.tournaments', 'public.scouted_players', 'private.update_key', 'private.alert_key', 'private.utr_key', 'private.utr_checks', 'private.list_key', 'private.coach_links', 'private.link_changes'] loop
     execute format('alter table %s %s row level security',
                    t, case when can_force then 'force' else 'no force' end);
   end loop;
@@ -921,6 +930,45 @@ begin
 end $$;
 
 -- A new key for the nightly UTR update or, with false, none.
+create or replace function public.set_list_key(wanted boolean)
+returns text
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  token text;
+begin
+  perform private.require_owner();
+  delete from private.list_key where only_one;
+  if wanted then
+    token := private.new_token();
+    insert into private.list_key (token_hash) values (sha256(convert_to(token, 'UTF8')));
+  end if;
+  return token;
+end $$;
+
+-- One value, not rows, so the API's row limit cannot cut the list short.
+-- `stable`: it cannot write.
+create or replace function public.read_player_list()
+returns jsonb
+language plpgsql stable security definer set search_path = ''
+as $$
+declare
+  token text;
+begin
+  begin
+    token := nullif(current_setting('request.headers', true), '')::jsonb ->> 'x-list-key';
+  exception when others then
+    token := null;
+  end;
+  if token is null or token !~ '^[0-9a-f]{64}$' or not exists (
+      select 1 from private.list_key k where k.token_hash = sha256(convert_to(token, 'UTF8'))) then
+    raise exception 'This key does not work.' using errcode = '42501';
+  end if;
+  return (select jsonb_build_object('count', count(*), 'players',
+            coalesce(jsonb_agg(jsonb_build_object('name', p.name, 'country', p.country, 'utr', p.utr) order by p.name, p.id), '[]'))
+          from public.players p);
+end $$;
+
 create or replace function public.set_utr_key(wanted boolean)
 returns text
 language plpgsql security definer set search_path = ''
@@ -1697,7 +1745,7 @@ create policy audit_log_select on public.audit_log for select to authenticated
 
 revoke all on table public.players, public.members, public.audit_log, public.tournaments, public.scouted_players
   from public, anon, authenticated, service_role;
-revoke all on table private.coach_links, private.link_changes, private.update_key, private.alert_key, private.utr_key, private.utr_checks from public, anon, authenticated, service_role;
+revoke all on table private.coach_links, private.link_changes, private.update_key, private.alert_key, private.utr_key, private.utr_checks, private.list_key from public, anon, authenticated, service_role;
 revoke all on sequence public.audit_log_id_seq
   from public, anon, authenticated, service_role;
 
@@ -1725,6 +1773,8 @@ revoke all on function
   public.set_alert_key(boolean),
   public.open_scout_requests(),
   public.set_utr_key(boolean),
+  public.set_list_key(boolean),
+  public.read_player_list(),
   public.utr_batch(),
   public.save_utrs(jsonb),
   public.utr_report(),
@@ -1750,6 +1800,7 @@ grant execute on function
   public.set_update_key(boolean),
   public.set_alert_key(boolean),
   public.set_utr_key(boolean),
+  public.set_list_key(boolean),
   public.utr_report(),
   public.import_scout(uuid, jsonb, boolean),
   public.request_scout(uuid, boolean),
@@ -1768,7 +1819,7 @@ grant execute on function
 grant execute on function public.people_names(), public.open_coach_link(), public.request_scout(uuid, boolean),
   public.verify_scout(uuid, boolean, timestamptz),
   public.refresh_tournaments(jsonb), public.open_scout_requests(),
-  public.utr_batch(), public.save_utrs(jsonb), public.utr_late() to anon;
+  public.utr_batch(), public.save_utrs(jsonb), public.utr_late(), public.read_player_list() to anon;
 
 -- Things created later by this same role start closed as well. (The PUBLIC
 -- right to run functions is a built-in default, which can only be removed for

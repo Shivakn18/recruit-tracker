@@ -313,6 +313,31 @@ export function openAlerts() {
       el("button", { type: "button", onclick: run(false) }, "Turn off"), closeButton())), { wide: true });
 }
 
+/** The key that lets the lookups on the owner's computer read the player list. */
+export function openListKey() {
+  const line = errorLine();
+  const news = el("p", { role: "status" });
+  const run = (wanted) => async (event) => {
+    event.target.disabled = true;
+    report(line, "");
+    try {
+      const key = await api.setListKey(wanted);
+      if (key) saveText("recruit-tracker-list-key.txt", key);
+      news.textContent = key ? "The key is in your Downloads folder. Leave it there: your Mac takes it from there and puts it away. Never send it to anyone."
+        : "The player list can no longer be read with a key.";
+    } catch (error) {
+      if (!error.sessionEnded) report(line, error.message);
+    }
+    event.target.disabled = false;
+  };
+  openDialog("Player list key", el("div", {},
+    el("p", {}, "With this key your Mac can fetch the player list for a lookup, so you do not have to export a file. It reads the name, country and UTR of every player. It cannot see notes, status or Instagram, and it cannot change anything."),
+    el("p", {}, "A new key replaces the one before."), line, news,
+    el("div", { class: "actions" },
+      el("button", { type: "button", class: "primary", onclick: run(true) }, "Create key"),
+      el("button", { type: "button", onclick: run(false) }, "Turn off"), closeButton())), { wide: true });
+}
+
 /** The key of the nightly UTR update, and the players it did not dare to change. */
 export function openNightlyUtr() {
   const line = errorLine();

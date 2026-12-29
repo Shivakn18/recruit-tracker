@@ -258,6 +258,7 @@ class Store:
                                      "created_at": stamp(), "approved_at": stamp() if secret else None}
         self.tournaments, self.scouted, self.update_key, self.alert_key = {}, [], None, None
         self.utr_key, self.utr_made, self.utr_checks = None, 0, {}
+        self.list_key = None
         for row in invented_tournaments():
             self.add_tournament(row)
         self.coach_links = {}
@@ -973,7 +974,7 @@ class Handler(BaseHTTPRequestHandler):
                    [("Content-Range", f"{span}/{total if counted else '*'}")])
 
     def rpc(self, store, name, uid, role):
-        signatures = {"import_players": {"rows"}, "import_tournaments": {"rows"}, "refresh_tournaments": {"rows"}, "set_update_key": {"wanted"}, "set_alert_key": {"wanted"}, "open_scout_requests": set(), "set_utr_key": {"wanted"}, "utr_batch": set(), "save_utrs": {"rows"}, "utr_report": set(), "utr_late": set(), "request_scout": {"tournament", "wanted"}, "verify_scout": {"tournament", "wanted", "seen"},
+        signatures = {"import_players": {"rows"}, "import_tournaments": {"rows"}, "refresh_tournaments": {"rows"}, "set_update_key": {"wanted"}, "set_alert_key": {"wanted"}, "open_scout_requests": set(), "set_utr_key": {"wanted"}, "set_list_key": {"wanted"}, "read_player_list": set(), "utr_batch": set(), "save_utrs": {"rows"}, "utr_report": set(), "utr_late": set(), "request_scout": {"tournament", "wanted"}, "verify_scout": {"tournament", "wanted", "seen"},
                       "import_scout": {"tournament", "rows", "preview"}, "add_member": {"member_email", "member_name", "member_role"},
                       "set_member": {"member_id", "member_role", "member_active"}, "list_members_setup": set(),
                       "open_coach_link": set(), "people_names": set(), "list_coach_links": set(),
@@ -1011,6 +1012,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise self.refused("This key does not work.")
             wanted = sorted((t for t in store.tournaments.values() if t["scout"] == "requested"), key=lambda t: t["requested_at"])
             return self.reply(200, [{c: t[c] for c in ("name", "starts", "ends", "url", "requested_at")} for t in wanted])
+        if name == "read_player_list":
+            if not self.anon or not store.list_key or token_hash(self.headers.get("x-list-key", "")) != store.list_key:
+                raise self.refused("This key does not work.")
+            players = sorted(store.players.values(), key=lambda p: (p["name"], p["id"]))
+            return self.reply(200, {"count": len(players), "players": [{c: p[c] for c in ("name", "country", "utr")} for p in players]})
         if name in ("utr_batch", "save_utrs"):
             if not self.anon or not store.utr_key or token_hash(self.headers.get("x-utr-key", "")) != store.utr_key:
                 raise self.refused("This key does not work.")
@@ -1037,6 +1043,10 @@ class Handler(BaseHTTPRequestHandler):
         if name == "set_update_key":
             token = secrets.token_hex(32) if body["wanted"] else None
             store.update_key = token and token_hash(token)
+            return self.reply(200, token)
+        if name == "set_list_key":
+            token = secrets.token_hex(32) if body["wanted"] else None
+            store.list_key = token and token_hash(token)
             return self.reply(200, token)
         if name == "set_utr_key":
             token = secrets.token_hex(32) if body["wanted"] else None

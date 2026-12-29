@@ -331,6 +331,10 @@ The import changes only the UTRs. A blank UTR leaves the old one.
 
 The lookup needs only that file. Never give Claude, or anyone else, your password, a 6-digit code, a coach link or a secret key.
 
+## Player list key (optional)
+
+So that a lookup on your computer can fetch the player list without an export. **Menu > Player list key > Create key** (signed in as owner), and leave the file in Downloads; the program that uses it moves it away. The key reads name, country and UTR, and can change nothing. **Turn off** in the same window stops it.
+
 ## Scout request emails (optional)
 
 An email to yourself when a coach presses Scout. A small script in your own Google account looks every 5 hours.

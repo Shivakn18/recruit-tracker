@@ -1050,10 +1050,35 @@ select test.value('due again after four weeks', 'anon +utr', $q$ select string_a
 select test.value('turns it off', 'owner', 'select public.set_utr_key(false) is null', 'true');
 select test.fails('the utr key is dead', 'anon +utr', 'select * from public.utr_batch()', '42501', '%does not work%');
 
+-- The read-only key for the player list.
+do $$
+declare got text;
+begin
+  perform test.become('owner');
+  got := public.set_list_key(true);
+  perform test.done();
+  insert into test.headers values ('list', jsonb_build_object('x-list-key', got)::text, got),
+    ('badlist', jsonb_build_object('x-list-key', repeat('d', 64))::text, repeat('d', 64));
+end $$;
+select test.fails('no player list', a, 'select public.read_player_list()', '42501', '%')
+from unnest(array['anon', 'anon +badlist', 'anon +alert2', 'owner', 'editor', 'service +list']) as a;
+select test.fails('only the owner makes that key', a, 'select public.set_list_key(true)', '42501', '%') from unnest(array['anon', 'editor', 'viewer']) as a;
+create temp table list_size as select count(*) as n from public.players;
+grant select on list_size to anon;
+select test.value('the whole list', 'anon +list',
+  $q$ select (r ->> 'count')::int = n and jsonb_array_length(r -> 'players') = n from public.read_player_list() r, list_size $q$, 'true');
+select test.value('name, country and utr only', 'anon +list',
+  $q$ select string_agg(k, ',' order by k) from jsonb_object_keys(public.read_player_list() -> 'players' -> 0) k $q$, 'country,name,utr');
+select test.rows('the list key sees no ' || t, 'anon +list', 'select * from public.' || t, 0) from unnest(array['players', 'tournaments', 'scouted_players']) as t;
+select test.fails('the list key cannot add players', 'anon +list', $q$ insert into public.players (name) values ('Not Allowed') $q$, '42501');
+select test.value('and it cannot write', 'owner', $q$ select provolatile from pg_proc where proname = 'read_player_list' $q$, 's');
+select test.value('turns the list key off', 'owner', 'select public.set_list_key(false) is null', 'true');
+select test.fails('the list key is dead', 'anon +list', 'select public.read_player_list()', '42501', '%does not work%');
+
 -- ------------------------------------------------------- the catalog itself ----
 select test.note('RLS is on: ' || relname, relrowsecurity
     and relforcerowsecurity = (select rolbypassrls from pg_roles where rolname = 'hosted_postgres'), 'enable/force')
-from pg_class where oid in ('public.players'::regclass, 'public.members'::regclass, 'public.audit_log'::regclass, 'public.tournaments'::regclass, 'public.scouted_players'::regclass, 'private.update_key'::regclass, 'private.alert_key'::regclass, 'private.utr_key'::regclass, 'private.utr_checks'::regclass, 'private.coach_links'::regclass, 'private.link_changes'::regclass);
+from pg_class where oid in ('public.players'::regclass, 'public.members'::regclass, 'public.audit_log'::regclass, 'public.tournaments'::regclass, 'public.scouted_players'::regclass, 'private.update_key'::regclass, 'private.alert_key'::regclass, 'private.utr_key'::regclass, 'private.utr_checks'::regclass, 'private.list_key'::regclass, 'private.coach_links'::regclass, 'private.link_changes'::regclass);
 select test.note('no table or column privilege: ' || r || ' ' || c.relname || ' ' || p,
     not has_table_privilege(r, c.oid, p) and not (p <> 'DELETE' and p <> 'TRUNCATE' and p <> 'TRIGGER' and has_any_column_privilege(r, c.oid, p)), 'catalog')
 from unnest(array['anon', 'service_role']) as r, pg_class c,
@@ -1068,11 +1093,11 @@ select test.note('exactly the contract''s writable columns: ' || r || ' ' || p,
     = 'name,country,utr,class_year,class_note,committed,college,instagram,status,notes,age_group', 'catalog')
 from unnest(array['INSERT', 'UPDATE']) as p, unnest(array['anon', 'authenticated']) as r;
 select test.note('function closed to service_role, to anon but for ten, fixed search_path: ' || p.proname,
-    has_function_privilege('anon', p.oid, 'execute') = (p.proname in ('link_role', 'open_coach_link', 'people_names', 'request_scout', 'verify_scout', 'refresh_tournaments', 'open_scout_requests', 'utr_batch', 'save_utrs', 'utr_late')) and not has_function_privilege('service_role', p.oid, 'execute')
+    has_function_privilege('anon', p.oid, 'execute') = (p.proname in ('link_role', 'open_coach_link', 'people_names', 'request_scout', 'verify_scout', 'refresh_tournaments', 'open_scout_requests', 'read_player_list', 'utr_batch', 'save_utrs', 'utr_late')) and not has_function_privilege('service_role', p.oid, 'execute')
     and 'search_path=""' = any (p.proconfig), p.proconfig::text)
 from pg_proc p where p.pronamespace in ('public'::regnamespace, 'private'::regnamespace);
 select test.note('functions a signed-in user may call',
-    string_agg(p.proname, ',' order by p.proname) = 'add_member,create_coach_link,has_role,import_players,import_scout,import_tournaments,list_coach_links,list_members_setup,people_names,replace_coach_link,request_scout,set_alert_key,set_coach_link,set_member,set_update_key,set_utr_key,undo_link_changes,utr_report,verify_scout', string_agg(p.proname, ','))
+    string_agg(p.proname, ',' order by p.proname) = 'add_member,create_coach_link,has_role,import_players,import_scout,import_tournaments,list_coach_links,list_members_setup,people_names,replace_coach_link,request_scout,set_alert_key,set_coach_link,set_list_key,set_member,set_update_key,set_utr_key,undo_link_changes,utr_report,verify_scout', string_agg(p.proname, ','))
 from pg_proc p where p.pronamespace in ('public'::regnamespace, 'private'::regnamespace) and has_function_privilege('authenticated', p.oid, 'execute');
 select test.note('index for updated_at polling', to_regclass('public.players_updated_at_idx') is not null, 'catalog');
 
