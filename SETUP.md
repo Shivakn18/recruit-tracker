@@ -335,6 +335,10 @@ The lookup needs only that file. Never give Claude, or anyone else, your passwor
 
 So that a lookup on your computer can fetch the player list without an export. **Menu > Player list key > Create key** (signed in as owner), and leave the file in Downloads; the program that uses it moves it away. The key reads name, country and UTR, and can change nothing. **Turn off** in the same window stops it.
 
+## Automatic upload key (optional)
+
+So that a finished lookup is added without an import by hand. **Menu > Automatic upload key > Create key** (signed in as owner), and leave the file in Downloads. It can only add what Import CSV would add, and take its own uploads back. **Turn off** in the same window stops it.
+
 ## Scout request emails (optional)
 
 An email to yourself when a coach presses Scout. A small script in your own Google account looks every 5 hours.

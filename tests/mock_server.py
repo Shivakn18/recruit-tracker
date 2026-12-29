@@ -258,7 +258,7 @@ class Store:
                                      "created_at": stamp(), "approved_at": stamp() if secret else None}
         self.tournaments, self.scouted, self.update_key, self.alert_key = {}, [], None, None
         self.utr_key, self.utr_made, self.utr_checks = None, 0, {}
-        self.list_key = None
+        self.list_key, self.upload_key, self.uploads = None, None, {}
         for row in invented_tournaments():
             self.add_tournament(row)
         self.coach_links = {}
@@ -974,7 +974,7 @@ class Handler(BaseHTTPRequestHandler):
                    [("Content-Range", f"{span}/{total if counted else '*'}")])
 
     def rpc(self, store, name, uid, role):
-        signatures = {"import_players": {"rows"}, "import_tournaments": {"rows"}, "refresh_tournaments": {"rows"}, "set_update_key": {"wanted"}, "set_alert_key": {"wanted"}, "open_scout_requests": set(), "set_utr_key": {"wanted"}, "set_list_key": {"wanted"}, "read_player_list": set(), "utr_batch": set(), "save_utrs": {"rows"}, "utr_report": set(), "utr_late": set(), "request_scout": {"tournament", "wanted"}, "verify_scout": {"tournament", "wanted", "seen"},
+        signatures = {"import_players": {"rows"}, "import_tournaments": {"rows"}, "refresh_tournaments": {"rows"}, "set_update_key": {"wanted"}, "set_alert_key": {"wanted"}, "open_scout_requests": set(), "set_utr_key": {"wanted"}, "set_list_key": {"wanted"}, "read_player_list": set(), "set_upload_key": {"wanted"}, "upload_batch": {"rows", "expect"}, "undo_upload": {"upload"}, "utr_batch": set(), "save_utrs": {"rows"}, "utr_report": set(), "utr_late": set(), "request_scout": {"tournament", "wanted"}, "verify_scout": {"tournament", "wanted", "seen"},
                       "import_scout": {"tournament", "rows", "preview"}, "add_member": {"member_email", "member_name", "member_role"},
                       "set_member": {"member_id", "member_role", "member_active"}, "list_members_setup": set(),
                       "open_coach_link": set(), "people_names": set(), "list_coach_links": set(),
@@ -1017,6 +1017,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise self.refused("This key does not work.")
             players = sorted(store.players.values(), key=lambda p: (p["name"], p["id"]))
             return self.reply(200, {"count": len(players), "players": [{c: p[c] for c in ("name", "country", "utr")} for p in players]})
+        if name in ("upload_batch", "undo_upload"):
+            if not self.anon or not store.upload_key or token_hash(self.headers.get("x-upload-key", "")) != store.upload_key:
+                raise self.refused("This key does not work.")
+            work = (lambda: self.upload_batch(store, body["rows"], body["expect"])) if name == "upload_batch" else (lambda: self.undo_upload(store, body["upload"]))
+            return self.reply(200, self.all_or_nothing(store, work))
         if name in ("utr_batch", "save_utrs"):
             if not self.anon or not store.utr_key or token_hash(self.headers.get("x-utr-key", "")) != store.utr_key:
                 raise self.refused("This key does not work.")
@@ -1047,6 +1052,10 @@ class Handler(BaseHTTPRequestHandler):
         if name == "set_list_key":
             token = secrets.token_hex(32) if body["wanted"] else None
             store.list_key = token and token_hash(token)
+            return self.reply(200, token)
+        if name == "set_upload_key":
+            token = secrets.token_hex(32) if body["wanted"] else None
+            store.upload_key = token and token_hash(token)
             return self.reply(200, token)
         if name == "set_utr_key":
             token = secrets.token_hex(32) if body["wanted"] else None
@@ -1334,6 +1343,48 @@ class Handler(BaseHTTPRequestHandler):
                     counts["unchanged"] += 1
             return counts
         return self.all_or_nothing(store, work)
+
+    def upload_batch(self, store, rows, expect):
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 500:
+            raise bad("An upload has 1 to 500 players.")
+        if any(r.get("notes") or str(r.get("status") or "").lower() not in ("", "not texted") for r in rows):
+            raise bad("An upload cannot set a status or notes.")
+        loose = lambda name: "".join(c for c in name_key(name) if c.isalnum())
+        keys = [(loose(r["name"]), r.get("country") or "") for r in rows]
+        if len(set(keys)) < len(keys):
+            raise bad("Nothing uploaded: the same player is in the file twice.")
+        here = {(p["name_key"], p["country"] or "") for p in store.players.values()}
+        names = {loose(p["name"]) for p in store.players.values()}
+        doubt = sum((name_key(r["name"]), r.get("country") or "") not in here and loose(r["name"]) in names for r in rows)
+        if doubt:
+            raise bad(f"Nothing uploaded: {doubt} already on the website under another country or spelling.")
+        before = {i: dict(p) for i, p in store.players.items()}
+        got = self.import_players(store, None, rows)
+        if not got["inserted"] and not got["updated"]:
+            return {**got, "upload": None, "players": len(store.players)}
+        if (got["inserted"], got["updated"]) != (expect.get("new"), expect.get("updated")):
+            raise bad(f"Nothing uploaded: the website would add {got['inserted']} and update {got['updated']}, "
+                      f"but {expect.get('new')} and {expect.get('updated')} were expected.")
+        number = len(store.uploads) + 1
+        store.uploads[number] = [(i, before.get(i), dict(p)) for i, p in store.players.items() if before.get(i) != p]
+        return {**got, "upload": number, "players": len(store.players)}
+
+    def undo_upload(self, store, number):
+        changes = store.uploads.pop(number, None)
+        if changes is None:
+            raise bad("There is no such upload to undo.")
+        done = {"removed": 0, "put_back": 0, "left_alone": 0}
+        for i, was, after in changes:
+            now = store.players.get(i)
+            if not now or now["version"] != after["version"]:
+                done["left_alone"] += 1
+            elif was is None:
+                del store.players[i]
+                done["removed"] += 1
+            else:
+                store.players[i] = {**was, "version": now["version"] + 1, "updated_at": stamp()}
+                done["put_back"] += 1
+        return {**done, "players": len(store.players)}
 
     def utr_batch(self, store):
         now = time.time()

@@ -68,6 +68,8 @@ export const setAlertKey = (wanted) => rpc("set_alert_key", { wanted });
 /** The nightly UTR update on the owner's computer: its key, and what it wants looked at. */
 /** A key that only reads name, country and UTR, for the lookups on the owner's computer. */
 export const setListKey = (wanted) => rpc("set_list_key", { wanted });
+/** A key that can only upload finished lookups (and take those back). */
+export const setUploadKey = (wanted) => rpc("set_upload_key", { wanted });
 export const setUtrKey = (wanted) => rpc("set_utr_key", { wanted });
 export const utrReport = () => rpc("utr_report");
 export const importTournaments = (rows) => rpc("import_tournaments", { rows });

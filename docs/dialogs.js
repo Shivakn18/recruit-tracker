@@ -338,6 +338,31 @@ export function openListKey() {
       el("button", { type: "button", onclick: run(false) }, "Turn off"), closeButton())), { wide: true });
 }
 
+/** The key that lets the lookups on the owner's computer add their results. */
+export function openUploadKey() {
+  const line = errorLine();
+  const news = el("p", { role: "status" });
+  const run = (wanted) => async (event) => {
+    event.target.disabled = true;
+    report(line, "");
+    try {
+      const key = await api.setUploadKey(wanted);
+      if (key) saveText("recruit-tracker-upload-key.txt", key);
+      news.textContent = key ? "The key is in your Downloads folder. Leave it there: your Mac takes it from there and puts it away. Never send it to anyone."
+        : "Nothing can be uploaded with a key any more.";
+    } catch (error) {
+      if (!error.sessionEnded) report(line, error.message);
+    }
+    event.target.disabled = false;
+  };
+  openDialog("Automatic upload key", el("div", {},
+    el("p", {}, "With this key a finished lookup is added to the website without asking you. It works like Import CSV: it adds players, replaces UTRs and fills empty fields. It never changes a status or notes, and it uploads nothing if a name is in doubt. It can take back its own uploads for 7 days."),
+    el("p", {}, "A new key replaces the one before."), line, news,
+    el("div", { class: "actions" },
+      el("button", { type: "button", class: "primary", onclick: run(true) }, "Create key"),
+      el("button", { type: "button", onclick: run(false) }, "Turn off"), closeButton())), { wide: true });
+}
+
 /** The key of the nightly UTR update, and the players it did not dare to change. */
 export function openNightlyUtr() {
   const line = errorLine();

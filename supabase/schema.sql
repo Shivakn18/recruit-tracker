@@ -187,6 +187,21 @@ create table if not exists private.list_key (
   created_at timestamptz not null default now()
 );
 
+-- Uploads from the lookups on the owner's computer, and what each changed.
+create table if not exists private.upload_key (
+  only_one   boolean primary key default true check (only_one),
+  token_hash bytea not null,
+  created_at timestamptz not null default now()
+);
+create table if not exists private.uploads (
+  id        bigint generated always as identity primary key,
+  at        timestamptz not null default now(),
+  inserted  int not null,
+  updated   int not null,
+  changes   jsonb not null,
+  undone_at timestamptz
+);
+
 create table if not exists private.utr_checks (
   player_id  uuid primary key references public.players (id) on delete cascade,
   issued_at  timestamptz not null,       -- handed to the nightly update
@@ -270,6 +285,8 @@ alter table private.update_key enable row level security;
 alter table private.alert_key enable row level security;
 alter table private.utr_key enable row level security;
 alter table private.list_key enable row level security;
+alter table private.upload_key enable row level security;
+alter table private.uploads enable row level security;
 alter table private.utr_checks enable row level security;
 alter table private.coach_links enable row level security;   -- and no policy at all
 alter table private.link_changes enable row level security;  -- the same
@@ -279,7 +296,7 @@ declare
   t text;
   can_force boolean := (select rolsuper or rolbypassrls from pg_catalog.pg_roles where rolname = current_user);
 begin
-  foreach t in array array['public.players', 'public.members', 'public.audit_log', 'public.tournaments', 'public.scouted_players', 'private.update_key', 'private.alert_key', 'private.utr_key', 'private.utr_checks', 'private.list_key', 'private.coach_links', 'private.link_changes'] loop
+  foreach t in array array['public.players', 'public.members', 'public.audit_log', 'public.tournaments', 'public.scouted_players', 'private.update_key', 'private.alert_key', 'private.utr_key', 'private.utr_checks', 'private.list_key', 'private.upload_key', 'private.uploads', 'private.coach_links', 'private.link_changes'] loop
     execute format('alter table %s %s row level security',
                    t, case when can_force then 'force' else 'no force' end);
   end loop;
@@ -629,7 +646,7 @@ as $$
   on conflict (player_id) do update set fresh_at = excluded.fresh_at;
 $$;
 
-create or replace function public.import_players(rows jsonb)
+create or replace function private.import_rows(rows jsonb)
 returns jsonb
 language plpgsql security definer set search_path = ''
 as $$
@@ -656,8 +673,6 @@ declare
   n_updated    int := 0;
   n_unchanged  int := 0;
 begin
-  perform private.require_owner();
-
   if rows is null or jsonb_typeof(rows) <> 'array' then
     raise exception 'The import must be a list of rows.' using errcode = '22023';
   end if;
@@ -777,6 +792,151 @@ begin
 
   perform set_config('recruit_tracker.import', '', true);
   return jsonb_build_object('inserted', n_inserted, 'updated', n_updated, 'unchanged', n_unchanged);
+end $$;
+
+create or replace function public.import_players(rows jsonb)
+returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+begin
+  perform private.require_owner();
+  return private.import_rows(rows);
+end $$;
+
+-- ------------------------------------------- uploads from the lookups ----
+create or replace function public.set_upload_key(wanted boolean)
+returns text
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  token text;
+begin
+  perform private.require_owner();
+  delete from private.upload_key where only_one;
+  if wanted then
+    token := private.new_token();
+    insert into private.upload_key (token_hash) values (sha256(convert_to(token, 'UTF8')));
+  end if;
+  return token;
+end $$;
+
+create or replace function private.require_upload_key()
+returns void
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  token text;
+begin
+  begin
+    token := nullif(current_setting('request.headers', true), '')::jsonb ->> 'x-upload-key';
+  exception when others then
+    token := null;
+  end;
+  if token is null or token !~ '^[0-9a-f]{64}$' or not exists (
+      select 1 from private.upload_key k where k.token_hash = sha256(convert_to(token, 'UTF8'))) then
+    raise exception 'This key does not work.' using errcode = '42501';
+  end if;
+end $$;
+
+-- Name without accents, case, spaces or punctuation: to spot "the same girl?".
+create or replace function private.loose_name(value text)
+returns text language sql immutable set search_path = ''
+as $$ select regexp_replace(private.name_key(value), '[^[:alnum:]]', '', 'g') $$;
+
+-- The import of the website, for a finished lookup. Everything or nothing:
+-- `expect` is {"new": n, "updated": m}, as the computer worked it out.
+create or replace function public.upload_batch(rows jsonb, expect jsonb)
+returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  doubt  int;
+  mark   bigint;
+  got    jsonb;
+  done   jsonb;
+  number bigint;
+begin
+  perform private.require_upload_key();
+  if jsonb_typeof(rows) is distinct from 'array' or jsonb_array_length(rows) not between 1 and 500 then
+    raise exception 'An upload has 1 to 500 players.' using errcode = '22023';
+  end if;
+  if exists (select 1 from jsonb_array_elements(rows) e(v) where jsonb_typeof(v) <> 'object'
+             or coalesce(v ->> 'notes', '') <> '' or lower(coalesce(v ->> 'status', '')) not in ('', 'not texted')) then
+    raise exception 'An upload cannot set a status or notes.' using errcode = '22023';
+  end if;
+  lock table public.players in share row exclusive mode;
+  if exists (select 1 from jsonb_array_elements(rows) e(v)
+             group by private.loose_name(v ->> 'name'), coalesce(v ->> 'country', '') having count(*) > 1) then
+    raise exception 'Nothing uploaded: the same player is in the file twice.' using errcode = '22023';
+  end if;
+  -- A row that would add somebody whose name is already there.
+  select count(*) into doubt from jsonb_array_elements(rows) e(v)
+  where not exists (select 1 from public.players p where p.name_key = private.name_key(v ->> 'name')
+                    and coalesce(p.country, '') = coalesce(v ->> 'country', ''))
+    and exists (select 1 from public.players p where private.loose_name(p.name) = private.loose_name(v ->> 'name'));
+  if doubt > 0 then
+    raise exception 'Nothing uploaded: % already on the website under another country or spelling.', doubt using errcode = '22023';
+  end if;
+
+  select coalesce(max(a.id), 0) into mark from public.audit_log a;
+  got := private.import_rows(rows);
+  if (got ->> 'inserted')::int = 0 and (got ->> 'updated')::int = 0 then
+    return got || jsonb_build_object('upload', null, 'players', (select count(*) from public.players));
+  end if;
+  if (got ->> 'inserted') is distinct from (expect ->> 'new') or (got ->> 'updated') is distinct from (expect ->> 'updated') then
+    raise exception 'Nothing uploaded: the website would add % and update %, but % and % were expected.',
+      got ->> 'inserted', got ->> 'updated', coalesce(expect ->> 'new', '?'), coalesce(expect ->> 'updated', '?') using errcode = '22023';
+  end if;
+  select jsonb_agg(jsonb_build_object('player', a.player_id, 'action', a.action, 'before', a.before, 'after', a.after) order by a.id)
+    into done from public.audit_log a where a.id > mark and a.actor is null and a.action in ('insert', 'update');
+  insert into private.uploads (inserted, updated, changes)
+    values ((got ->> 'inserted')::int, (got ->> 'updated')::int, done) returning id into number;
+  return got || jsonb_build_object('upload', number, 'players', (select count(*) from public.players));
+end $$;
+
+-- Takes one upload back, for 7 days: only players nobody has touched since.
+create or replace function public.undo_upload(upload bigint)
+returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  u         private.uploads%rowtype;
+  item      jsonb;
+  was       jsonb;
+  who       uuid;
+  n_removed int := 0;
+  n_put     int := 0;
+  n_left    int := 0;
+begin
+  perform private.require_upload_key();
+  lock table public.players in share row exclusive mode;
+  select * into u from private.uploads x where x.id = undo_upload.upload and x.undone_at is null
+    and x.at > now() - interval '7 days' for update;
+  if not found then
+    raise exception 'There is no such upload to undo.' using errcode = '22023';
+  end if;
+  perform set_config('recruit_tracker.import', 'on', true);
+  for item in select value from jsonb_array_elements(u.changes) loop
+    who := (item ->> 'player')::uuid;
+    was := item -> 'before';
+    perform 1 from public.players p where p.id = who and p.version = (item -> 'after' ->> 'version')::int;
+    if not found then
+      n_left := n_left + 1;
+    elsif item ->> 'action' = 'insert' then
+      delete from public.players p where p.id = who;
+      n_removed := n_removed + 1;
+    else
+      update public.players p set utr = (was ->> 'utr')::numeric, class_year = (was ->> 'class_year')::int,
+        class_note = was ->> 'class_note', committed = (was ->> 'committed')::boolean, college = was ->> 'college',
+        instagram = was ->> 'instagram', age_group = was ->> 'age_group'
+      where p.id = who;
+      n_put := n_put + 1;
+    end if;
+  end loop;
+  perform set_config('recruit_tracker.import', '', true);
+  update private.uploads x set undone_at = now() where x.id = u.id;
+  return jsonb_build_object('removed', n_removed, 'put_back', n_put, 'left_alone', n_left,
+                            'players', (select count(*) from public.players));
 end $$;
 
 -- ------------------------------------------------------ RPC: tournaments ----
@@ -1745,7 +1905,7 @@ create policy audit_log_select on public.audit_log for select to authenticated
 
 revoke all on table public.players, public.members, public.audit_log, public.tournaments, public.scouted_players
   from public, anon, authenticated, service_role;
-revoke all on table private.coach_links, private.link_changes, private.update_key, private.alert_key, private.utr_key, private.utr_checks, private.list_key from public, anon, authenticated, service_role;
+revoke all on table private.coach_links, private.link_changes, private.update_key, private.alert_key, private.utr_key, private.utr_checks, private.list_key, private.upload_key, private.uploads from public, anon, authenticated, service_role;
 revoke all on sequence public.audit_log_id_seq
   from public, anon, authenticated, service_role;
 
@@ -1775,6 +1935,9 @@ revoke all on function
   public.set_utr_key(boolean),
   public.set_list_key(boolean),
   public.read_player_list(),
+  public.set_upload_key(boolean),
+  public.upload_batch(jsonb, jsonb),
+  public.undo_upload(bigint),
   public.utr_batch(),
   public.save_utrs(jsonb),
   public.utr_report(),
@@ -1801,6 +1964,7 @@ grant execute on function
   public.set_alert_key(boolean),
   public.set_utr_key(boolean),
   public.set_list_key(boolean),
+  public.set_upload_key(boolean),
   public.utr_report(),
   public.import_scout(uuid, jsonb, boolean),
   public.request_scout(uuid, boolean),
@@ -1819,7 +1983,8 @@ grant execute on function
 grant execute on function public.people_names(), public.open_coach_link(), public.request_scout(uuid, boolean),
   public.verify_scout(uuid, boolean, timestamptz),
   public.refresh_tournaments(jsonb), public.open_scout_requests(),
-  public.utr_batch(), public.save_utrs(jsonb), public.utr_late(), public.read_player_list() to anon;
+  public.utr_batch(), public.save_utrs(jsonb), public.utr_late(), public.read_player_list(),
+  public.upload_batch(jsonb, jsonb), public.undo_upload(bigint) to anon;
 
 -- Things created later by this same role start closed as well. (The PUBLIC
 -- right to run functions is a built-in default, which can only be removed for

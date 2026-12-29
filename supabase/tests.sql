@@ -1075,10 +1075,60 @@ select test.value('and it cannot write', 'owner', $q$ select provolatile from pg
 select test.value('turns the list key off', 'owner', 'select public.set_list_key(false) is null', 'true');
 select test.fails('the list key is dead', 'anon +list', 'select public.read_player_list()', '42501', '%does not work%');
 
+-- Uploads from the lookups.
+do $$
+declare got text;
+begin
+  perform test.become('owner');
+  got := public.set_upload_key(true);
+  perform test.done();
+  insert into test.headers values ('up', jsonb_build_object('x-upload-key', got)::text, got),
+    ('badup', jsonb_build_object('x-upload-key', repeat('e', 64))::text, repeat('e', 64));
+end $$;
+select test.fails('no upload', a, $q$ select public.upload_batch('[{"name": "No One"}]', '{}') $q$, '42501', '%')
+from unnest(array['anon', 'anon +badup', 'anon +alert2', 'owner', 'editor', 'service +up']) as a;
+select test.fails('no undo', a, 'select public.undo_upload(1)', '42501', '%') from unnest(array['anon', 'anon +badup', 'owner', 'service +up']) as a;
+select test.fails('only the owner makes that key', a, 'select public.set_upload_key(true)', '42501', '%') from unnest(array['anon', 'editor', 'viewer']) as a;
+insert into public.players (name, country, utr, status, notes) values ('Upton Known', 'USA', 5, 'Texted', 'keep me');
+create temp table up_size as select count(*) as n from public.players;
+create temp table up_rows as select '[{"name": "Upload Newgirl", "country": "USA", "utr": 7.5, "age_group": "U18", "committed": false, "instagram": "made.up"},
+  {"name": "Upton Known", "country": "USA", "utr": 6.25}]'::text as r;
+grant select on up_size, up_rows to anon, authenticated;
+select test.fails('no status', 'anon +up', $q$ select public.upload_batch('[{"name": "Ann Status", "status": "Texted"}]', '{}') $q$, '22023', '%status or notes%');
+select test.fails('no notes', 'anon +up', $q$ select public.upload_batch('[{"name": "Ann Notes", "notes": "x"}]', '{}') $q$, '22023', '%status or notes%');
+select test.fails('other country stops everything', 'anon +up',
+  $q$ select public.upload_batch('[{"name": "Fine Girl", "country": "USA"}, {"name": "Upton  Known", "country": "ESP"}]', '{"new": 2, "updated": 0}') $q$, '22023', '%another country%');
+select test.fails('twice in one file', 'anon +up',
+  $q$ select public.upload_batch('[{"name": "Fine Girl"}, {"name": "fine girl"}]', '{"new": 2, "updated": 0}') $q$, '22023', '%twice%');
+select test.fails('counts that differ stop everything', 'anon +up',
+  $q$ select public.upload_batch((select r::jsonb from up_rows), '{"new": 2, "updated": 0}') $q$, '22023', '%would add 1 and update 1%');
+select test.value('and nothing was added', 'owner', 'select count(*) = (select n from up_size) from public.players', 'true');
+select test.value('uploads', 'anon +up',
+  $q$ select concat_ws('/', r ->> 'inserted', r ->> 'updated', (r ->> 'upload') is not null)
+      from public.upload_batch((select r::jsonb from up_rows), '{"new": 1, "updated": 1}') r $q$, '1/1/t');
+select test.value('status and notes stay', 'owner', $q$ select concat_ws('/', utr, status, notes) from public.players where name = 'Upton Known' $q$, '6.25/Texted/keep me');
+select test.value('safe to run twice', 'anon +up',
+  $q$ select concat_ws('/', r ->> 'inserted', r ->> 'updated', r ->> 'upload') from public.upload_batch((select r::jsonb from up_rows), '{"new": 1, "updated": 1}') r $q$, '0/0');
+select test.rows('the upload key sees no ' || t, 'anon +up', 'select * from public.' || t, 0) from unnest(array['players', 'tournaments', 'scouted_players']) as t;
+create temp table up_id as select max(id) as id from private.uploads;
+grant select on up_id to anon;
+select test.value('undo', 'anon +up',
+  $q$ select concat_ws('/', r ->> 'removed', r ->> 'put_back', r ->> 'left_alone') from up_id, public.undo_upload(up_id.id) r $q$, '1/1/0');
+select test.value('back as before', 'owner',
+  $q$ select (select count(*) from public.players) = (select n from up_size) and (select utr = 5 and status = 'Texted' from public.players where name = 'Upton Known') $q$, 'true');
+select test.fails('only once', 'anon +up', 'select public.undo_upload((select id from up_id))', '22023', '%no such upload%');
+select test.value('uploads again', 'anon +up',
+  $q$ select public.upload_batch((select r::jsonb from up_rows), '{"new": 1, "updated": 1}') ->> 'inserted' $q$, '1');
+update public.players set notes = 'a coach wrote' where name = 'Upload Newgirl';
+select test.value('undo leaves a touched player', 'anon +up',
+  $q$ select concat_ws('/', r ->> 'removed', r ->> 'put_back', r ->> 'left_alone') from public.undo_upload((select id from up_id) + 1) r $q$, '0/1/1');
+select test.value('turns the upload key off', 'owner', 'select public.set_upload_key(false) is null', 'true');
+select test.fails('the upload key is dead', 'anon +up', $q$ select public.upload_batch('[{"name": "No One"}]', '{}') $q$, '42501', '%does not work%');
+
 -- ------------------------------------------------------- the catalog itself ----
 select test.note('RLS is on: ' || relname, relrowsecurity
     and relforcerowsecurity = (select rolbypassrls from pg_roles where rolname = 'hosted_postgres'), 'enable/force')
-from pg_class where oid in ('public.players'::regclass, 'public.members'::regclass, 'public.audit_log'::regclass, 'public.tournaments'::regclass, 'public.scouted_players'::regclass, 'private.update_key'::regclass, 'private.alert_key'::regclass, 'private.utr_key'::regclass, 'private.utr_checks'::regclass, 'private.list_key'::regclass, 'private.coach_links'::regclass, 'private.link_changes'::regclass);
+from pg_class where oid in ('public.players'::regclass, 'public.members'::regclass, 'public.audit_log'::regclass, 'public.tournaments'::regclass, 'public.scouted_players'::regclass, 'private.update_key'::regclass, 'private.alert_key'::regclass, 'private.utr_key'::regclass, 'private.utr_checks'::regclass, 'private.list_key'::regclass, 'private.upload_key'::regclass, 'private.uploads'::regclass, 'private.coach_links'::regclass, 'private.link_changes'::regclass);
 select test.note('no table or column privilege: ' || r || ' ' || c.relname || ' ' || p,
     not has_table_privilege(r, c.oid, p) and not (p <> 'DELETE' and p <> 'TRUNCATE' and p <> 'TRIGGER' and has_any_column_privilege(r, c.oid, p)), 'catalog')
 from unnest(array['anon', 'service_role']) as r, pg_class c,
@@ -1093,11 +1143,11 @@ select test.note('exactly the contract''s writable columns: ' || r || ' ' || p,
     = 'name,country,utr,class_year,class_note,committed,college,instagram,status,notes,age_group', 'catalog')
 from unnest(array['INSERT', 'UPDATE']) as p, unnest(array['anon', 'authenticated']) as r;
 select test.note('function closed to service_role, to anon but for ten, fixed search_path: ' || p.proname,
-    has_function_privilege('anon', p.oid, 'execute') = (p.proname in ('link_role', 'open_coach_link', 'people_names', 'request_scout', 'verify_scout', 'refresh_tournaments', 'open_scout_requests', 'read_player_list', 'utr_batch', 'save_utrs', 'utr_late')) and not has_function_privilege('service_role', p.oid, 'execute')
+    has_function_privilege('anon', p.oid, 'execute') = (p.proname in ('link_role', 'open_coach_link', 'people_names', 'request_scout', 'verify_scout', 'refresh_tournaments', 'open_scout_requests', 'read_player_list', 'upload_batch', 'undo_upload', 'utr_batch', 'save_utrs', 'utr_late')) and not has_function_privilege('service_role', p.oid, 'execute')
     and 'search_path=""' = any (p.proconfig), p.proconfig::text)
 from pg_proc p where p.pronamespace in ('public'::regnamespace, 'private'::regnamespace);
 select test.note('functions a signed-in user may call',
-    string_agg(p.proname, ',' order by p.proname) = 'add_member,create_coach_link,has_role,import_players,import_scout,import_tournaments,list_coach_links,list_members_setup,people_names,replace_coach_link,request_scout,set_alert_key,set_coach_link,set_list_key,set_member,set_update_key,set_utr_key,undo_link_changes,utr_report,verify_scout', string_agg(p.proname, ','))
+    string_agg(p.proname, ',' order by p.proname) = 'add_member,create_coach_link,has_role,import_players,import_scout,import_tournaments,list_coach_links,list_members_setup,people_names,replace_coach_link,request_scout,set_alert_key,set_coach_link,set_list_key,set_member,set_update_key,set_upload_key,set_utr_key,undo_link_changes,utr_report,verify_scout', string_agg(p.proname, ','))
 from pg_proc p where p.pronamespace in ('public'::regnamespace, 'private'::regnamespace) and has_function_privilege('authenticated', p.oid, 'execute');
 select test.note('index for updated_at polling', to_regclass('public.players_updated_at_idx') is not null, 'catalog');
 

@@ -385,6 +385,7 @@ const menuActions = {
   alerts: () => dialogs.openAlerts(),
   nightly: () => dialogs.openNightlyUtr(),
   listkey: () => dialogs.openListKey(),
+  uploadkey: () => dialogs.openUploadKey(),
   people: () => dialogs.openPeople({ onChanged: () => { if (me) checkMember(); } }),
   history: () => dialogs.openHistory(),
   password: changePassword,
