@@ -63,6 +63,8 @@ export const requestScout = (id, wanted) => rpc("request_scout", { tournament: i
 export const verifyScout = (id, wanted, seen) => rpc("verify_scout", { tournament: id, wanted, seen });
 /** Returns the new key, once. With false: turns the weekly update off. */
 export const setUpdateKey = (wanted) => rpc("set_update_key", { wanted });
+/** The same for the script that emails the owner about Scout requests. */
+export const setAlertKey = (wanted) => rpc("set_alert_key", { wanted });
 export const importTournaments = (rows) => rpc("import_tournaments", { rows });
 /** preview: works out the counts and saves nothing. */
 export const importScout = (id, rows, preview) => rpc("import_scout", { tournament: id, rows, preview });

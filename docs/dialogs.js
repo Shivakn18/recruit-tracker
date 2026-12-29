@@ -6,6 +6,9 @@ import * as store from "./store.js";
 import * as api from "./api.js";
 import * as tournaments from "./tournaments.js";
 import { changePassword, coachLinkAddress } from "./auth.js";
+import { alertScript } from "./alerts.js";
+import { BASE_URL } from "./http.js";
+import { CONFIG } from "./config.js";
 import { readCsv, previewImport, saveFile, saveText, toCsv } from "./csv.js";
 
 const errorLine = () => el("p", { class: "error", role: "alert", hidden: true });
@@ -276,6 +279,37 @@ export function openWeeklyUpdate() {
     el("p", {}, "A new key replaces the one before."), line, news,
     el("div", { class: "actions" },
       el("button", { type: "button", class: "primary", onclick: run(true) }, "Create key"),
+      el("button", { type: "button", onclick: run(false) }, "Turn off"), closeButton())), { wide: true });
+}
+
+/** The script that emails the owner when a coach presses Scout. It is offered only right after making it. */
+export function openAlerts() {
+  const line = errorLine();
+  const news = el("p", { role: "status" });
+  const offer = el("div", { class: "actions" });
+  const run = (wanted) => async (event) => {
+    event.target.disabled = true;
+    report(line, "");
+    try {
+      const key = await api.setAlertKey(wanted);
+      offer.replaceChildren();
+      news.textContent = key ? "The script is ready. Copy it now: it is not shown again." : "The emails are off.";
+      if (key) {
+        const script = alertScript({ site: location.origin + location.pathname, api: BASE_URL, publicKey: CONFIG.SUPABASE_KEY, key });
+        offer.append(el("button", { type: "button", class: "primary", onclick: async () => {
+          news.textContent = await copyText(script) ? "Copied. Paste it at script.google.com. Never send it to anyone." : "Copying did not work. Try again.";
+        } }, "Copy script"));
+      }
+    } catch (error) {
+      if (!error.sessionEnded) report(line, error.message);
+    }
+    event.target.disabled = false;
+  };
+  openDialog("Scout request emails", el("div", {},
+    el("p", {}, "A small script in your own Google account looks every 5 hours if a coach pressed Scout, and sends you one email for each tournament. It can only see which tournaments were asked for. It cannot see or change players."),
+    el("p", {}, "A new script replaces the one before."), line, news, offer,
+    el("div", { class: "actions" },
+      el("button", { type: "button", onclick: run(true) }, "Create script"),
       el("button", { type: "button", onclick: run(false) }, "Turn off"), closeButton())), { wide: true });
 }
 

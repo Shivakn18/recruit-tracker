@@ -330,3 +330,14 @@ where a.player_id is not null
 The import changes only the UTRs. A blank UTR leaves the old one.
 
 The lookup needs only that file. Never give Claude, or anyone else, your password, a 6-digit code, a coach link or a secret key.
+
+## Scout request emails (optional)
+
+An email to yourself when a coach presses Scout. A small script in your own Google account looks every 5 hours.
+
+1. On the website, signed in as owner: **Menu > Scout request emails > Create script**, then **Copy script**.
+2. Open https://script.google.com with the Google account that should get the emails, and choose **New project**. Replace everything in the editor with the copied script and save.
+3. At the top choose **testEmail** and press **Run**. Google asks for permission: to send email as you, to contact the website, to see your address and to run on a timer. The script is your own, so Google may say it has not checked it. A test email arrives.
+4. Choose **start** and press **Run**, once. Requests that are already open are emailed right away.
+
+To stop: run **stop** there, and choose **Turn off** on the website. Keep the script to yourself: it holds a private key.

@@ -1,0 +1,49 @@
+// The script for script.google.com that emails the owner when a coach presses Scout. It is made here with its key
+// filled in, runs in the owner's own Google account, and only ever writes to that account's own address.
+
+/** `site`, `api`, `publicKey` and `key` are the only things that differ. The key is shown once, so this is made once. */
+export const alertScript = ({ site, api, publicKey, key }) => `// Recruit Tracker: an email for every Scout request.
+// Choose "start" at the top and press Run, once. Keep this script to yourself: it holds a private key.
+const SITE = ${JSON.stringify(site)};
+const API = ${JSON.stringify(api)};
+const PUBLIC_KEY = ${JSON.stringify(publicKey)};
+const KEY = ${JSON.stringify(key)};
+const HOURS = 5;
+
+function start() {
+  stop();
+  ScriptApp.newTrigger("check").timeBased().everyHours(HOURS).create();
+  check();
+}
+
+function stop() {
+  ScriptApp.getProjectTriggers().forEach((trigger) => ScriptApp.deleteTrigger(trigger));
+}
+
+function check() {
+  const answer = UrlFetchApp.fetch(API + "/rest/v1/rpc/open_scout_requests", {
+    method: "post", contentType: "application/json", payload: "{}",
+    headers: { apikey: PUBLIC_KEY, "x-alert-key": KEY },
+  });
+  const open = JSON.parse(answer.getContentText());
+  const memory = PropertiesService.getScriptProperties();
+  // One mark per request already emailed. Pressing Scout again later makes a new mark, so a new email.
+  let sent = JSON.parse(memory.getProperty("sent") || "[]").filter((mark) => open.some((t) => t.requested_at === mark));
+  open.forEach((t) => {
+    if (sent.includes(t.requested_at)) return;
+    email("Scout requested: " + t.name, [t.name, t.starts + " to " + t.ends, t.url, "",
+      "Nothing has been looked up yet. It starts when you say so.", "Recruit Tracker: " + SITE]);
+    sent = sent.concat(t.requested_at);
+    memory.setProperty("sent", JSON.stringify(sent));
+  });
+  memory.setProperty("sent", JSON.stringify(sent));
+}
+
+function testEmail() {
+  email("Recruit Tracker test", ["This is what a Scout request email will look like.", SITE]);
+}
+
+function email(subject, lines) {
+  MailApp.sendEmail(Session.getEffectiveUser().getEmail(), subject, lines.join("\\n"));
+}
+`;

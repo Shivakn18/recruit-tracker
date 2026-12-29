@@ -382,6 +382,7 @@ const menuActions = {
   utr: () => dialogs.openUtrExport(),
   tournaments: () => dialogs.openTournamentImport(),
   weekly: () => dialogs.openWeeklyUpdate(),
+  alerts: () => dialogs.openAlerts(),
   people: () => dialogs.openPeople({ onChanged: () => { if (me) checkMember(); } }),
   history: () => dialogs.openHistory(),
   password: changePassword,

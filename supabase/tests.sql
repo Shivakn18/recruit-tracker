@@ -342,7 +342,7 @@ from unnest(array['editor', 'viewer', 'stranger', 'former', 'owner aal1', 'owner
 select test.fails('cannot call ' || split_part(f, '(', 1), a, 'select public.' || f, '42501', 'Only an owner%')
 from unnest(array['editor', 'viewer', 'stranger', 'former', 'owner aal1', 'owner noaal', 'owner oldclaim', 'owner downgraded',
        'owner nullaal', 'owner revoked', 'owner othersession', 'owner nosession', 'owner garbage', 'owner objsession']) as a,
-     unnest(array[$q$import_players('[]')$q$, $q$import_tournaments('[]')$q$, 'set_update_key(true)', $q$import_scout(gen_random_uuid(), '[]', false)$q$, 'list_members_setup()', $q$add_member('newcomer@example.com', 'New', 'owner')$q$,
+     unnest(array[$q$import_players('[]')$q$, $q$import_tournaments('[]')$q$, 'set_update_key(true)', 'set_alert_key(true)', $q$import_scout(gen_random_uuid(), '[]', false)$q$, 'list_members_setup()', $q$add_member('newcomer@example.com', 'New', 'owner')$q$,
                   $q$set_member('00000000-0000-4000-8000-000000000002', 'owner', true)$q$]) as f;
 
 -- The secret key: no privilege on anything. (Without a login: see coach links.)
@@ -524,7 +524,7 @@ from unnest(array['anon', 'anon +canedit', 'anon +viewonly']) as a, unnest(array
                   'select * from private.link_changes', 'delete from private.link_changes', 'select public.undo_link_changes(gen_random_uuid(), now())',
                   'select * from auth.users', 'select * from auth.sessions', 'select * from auth.mfa_factors',
                   $q$select public.import_players('[]')$q$, 'select * from public.list_members_setup()', 'select * from public.list_coach_links()',
-                  $q$select public.import_tournaments('[]')$q$, 'select public.set_update_key(true)', 'select * from private.update_key', $q$select private.save_tournaments('[]')$q$, $q$select public.import_scout(gen_random_uuid(), '[]', true)$q$,
+                  $q$select public.import_tournaments('[]')$q$, 'select public.set_update_key(true)', 'select * from private.update_key', 'select public.set_alert_key(true)', 'select * from private.alert_key', $q$select private.save_tournaments('[]')$q$, $q$select public.import_scout(gen_random_uuid(), '[]', true)$q$,
                   $q$select public.add_member('newcomer@example.com', 'New', 'owner')$q$,
                   $q$select public.set_member('00000000-0000-4000-8000-000000000002', 'owner', true)$q$,
                   $q$select public.create_coach_link('New', 'editor')$q$, 'select public.replace_coach_link(gen_random_uuid())',
@@ -815,6 +815,26 @@ select test.value('and nothing is gone', 'owner', $q$ select count(*) from publi
 select test.value('turns the update off', 'owner', 'select public.set_update_key(false) is null', 'true');
 select test.fails('the key is dead', 'anon +weekly', $q$ select public.refresh_tournaments(jsonb_build_array(test.tournament('a'))) $q$, '42501', '%does not work%');
 
+-- The key of the Scout request emails. Two tournaments are asked for at this point.
+do $$
+declare got text;
+begin
+  perform test.become('owner');
+  got := public.set_alert_key(true);
+  perform test.done();
+  insert into test.headers values ('alert', jsonb_build_object('x-alert-key', got)::text, got),
+    ('alertasupdate', jsonb_build_object('x-update-key', got)::text, got), ('alertaslink', jsonb_build_object('x-coach-link', got)::text, got),
+    ('badalert', jsonb_build_object('x-alert-key', repeat('a', 64))::text, repeat('a', 64));
+end $$;
+select test.value('the email script sees the open requests', 'anon +alert', 'select string_agg(name, $q$,$q$) from public.open_scout_requests()', 'Renamed,Open i');
+select test.fails('no request list', a, 'select * from public.open_scout_requests()', '42501', '%')
+from unnest(array['anon', 'anon +canedit', 'anon +badalert', 'anon +alertaslink', 'anon +alertasupdate', 'owner', 'editor', 'service +alert']) as a;
+select test.rows('the alert key sees no ' || t, 'anon +alert', 'select * from public.' || t, 0) from unnest(array['players', 'tournaments', 'scouted_players']) as t;
+select test.fails('the alert key cannot refresh', 'anon +alertasupdate', $q$ select public.refresh_tournaments(jsonb_build_array(test.tournament('a'))) $q$, '42501', '%');
+select test.fails('the alert key cannot ask for a scout', 'anon +alert', $q$ select public.request_scout(test.t('a'), true) $q$, '42501');
+select test.value('turns the emails off', 'owner', 'select public.set_alert_key(false) is null', 'true');
+select test.fails('the alert key is dead', 'anon +alert', 'select * from public.open_scout_requests()', '42501', '%does not work%');
+
 insert into public.players (name, country, utr, class_year, status, notes, committed, college) values
   ('Scout Known', 'USA', 8, 2027, 'Texted', 'my note', false, null), ('Scout Abroad', 'ESP', 9, 2028, 'Not texted', '', false, null),
   ('Scout Marked', 'USA', 9, 2028, 'Wrong', '', true, 'By Hand'), ('Scout Twin', 'ESP', 9, 2026, 'Not texted', '', false, null);
@@ -959,7 +979,7 @@ select test.value('and that is logged', 'owner', $q$ select action || (before ->
 -- ------------------------------------------------------- the catalog itself ----
 select test.note('RLS is on: ' || relname, relrowsecurity
     and relforcerowsecurity = (select rolbypassrls from pg_roles where rolname = 'hosted_postgres'), 'enable/force')
-from pg_class where oid in ('public.players'::regclass, 'public.members'::regclass, 'public.audit_log'::regclass, 'public.tournaments'::regclass, 'public.scouted_players'::regclass, 'private.update_key'::regclass, 'private.coach_links'::regclass, 'private.link_changes'::regclass);
+from pg_class where oid in ('public.players'::regclass, 'public.members'::regclass, 'public.audit_log'::regclass, 'public.tournaments'::regclass, 'public.scouted_players'::regclass, 'private.update_key'::regclass, 'private.alert_key'::regclass, 'private.coach_links'::regclass, 'private.link_changes'::regclass);
 select test.note('no table or column privilege: ' || r || ' ' || c.relname || ' ' || p,
     not has_table_privilege(r, c.oid, p) and not (p <> 'DELETE' and p <> 'TRUNCATE' and p <> 'TRIGGER' and has_any_column_privilege(r, c.oid, p)), 'catalog')
 from unnest(array['anon', 'service_role']) as r, pg_class c,
@@ -973,12 +993,12 @@ select test.note('exactly the contract''s writable columns: ' || r || ' ' || p,
        and has_column_privilege(r, attrelid, attnum, p))
     = 'name,country,utr,class_year,class_note,committed,college,instagram,status,notes,age_group', 'catalog')
 from unnest(array['INSERT', 'UPDATE']) as p, unnest(array['anon', 'authenticated']) as r;
-select test.note('function closed to service_role, to anon but for six, fixed search_path: ' || p.proname,
-    has_function_privilege('anon', p.oid, 'execute') = (p.proname in ('link_role', 'open_coach_link', 'people_names', 'request_scout', 'verify_scout', 'refresh_tournaments')) and not has_function_privilege('service_role', p.oid, 'execute')
+select test.note('function closed to service_role, to anon but for seven, fixed search_path: ' || p.proname,
+    has_function_privilege('anon', p.oid, 'execute') = (p.proname in ('link_role', 'open_coach_link', 'people_names', 'request_scout', 'verify_scout', 'refresh_tournaments', 'open_scout_requests')) and not has_function_privilege('service_role', p.oid, 'execute')
     and 'search_path=""' = any (p.proconfig), p.proconfig::text)
 from pg_proc p where p.pronamespace in ('public'::regnamespace, 'private'::regnamespace);
 select test.note('functions a signed-in user may call',
-    string_agg(p.proname, ',' order by p.proname) = 'add_member,create_coach_link,has_role,import_players,import_scout,import_tournaments,list_coach_links,list_members_setup,people_names,replace_coach_link,request_scout,set_coach_link,set_member,set_update_key,undo_link_changes,verify_scout', string_agg(p.proname, ','))
+    string_agg(p.proname, ',' order by p.proname) = 'add_member,create_coach_link,has_role,import_players,import_scout,import_tournaments,list_coach_links,list_members_setup,people_names,replace_coach_link,request_scout,set_alert_key,set_coach_link,set_member,set_update_key,undo_link_changes,verify_scout', string_agg(p.proname, ','))
 from pg_proc p where p.pronamespace in ('public'::regnamespace, 'private'::regnamespace) and has_function_privilege('authenticated', p.oid, 'execute');
 select test.note('index for updated_at polling', to_regclass('public.players_updated_at_idx') is not null, 'catalog');
 

@@ -163,6 +163,14 @@ create table if not exists private.update_key (
   created_at timestamptz not null default now()
 );
 
+-- The one key of the script that emails the owner about Scout requests. It can
+-- see which tournaments were asked for, and nothing else.
+create table if not exists private.alert_key (
+  only_one   boolean primary key default true check (only_one),
+  token_hash bytea not null,
+  created_at timestamptz not null default now()
+);
+
 -- What a scout found, as it was that day. A deleted player leaves here as well.
 create table if not exists public.scouted_players (
   tournament_id uuid not null references public.tournaments (id) on delete cascade,
@@ -232,6 +240,7 @@ alter table public.audit_log enable row level security;
 alter table public.tournaments enable row level security;
 alter table public.scouted_players enable row level security;
 alter table private.update_key enable row level security;
+alter table private.alert_key enable row level security;
 alter table private.coach_links enable row level security;   -- and no policy at all
 alter table private.link_changes enable row level security;  -- the same
 
@@ -240,7 +249,7 @@ declare
   t text;
   can_force boolean := (select rolsuper or rolbypassrls from pg_catalog.pg_roles where rolname = current_user);
 begin
-  foreach t in array array['public.players', 'public.members', 'public.audit_log', 'public.tournaments', 'public.scouted_players', 'private.update_key', 'private.coach_links', 'private.link_changes'] loop
+  foreach t in array array['public.players', 'public.members', 'public.audit_log', 'public.tournaments', 'public.scouted_players', 'private.update_key', 'private.alert_key', 'private.coach_links', 'private.link_changes'] loop
     execute format('alter table %s %s row level security',
                    t, case when can_force then 'force' else 'no force' end);
   end loop;
@@ -835,6 +844,46 @@ begin
     insert into private.update_key (token_hash) values (sha256(convert_to(token, 'UTF8')));
   end if;
   return token;
+end $$;
+
+-- The same for the key of the Scout request emails.
+create or replace function public.set_alert_key(wanted boolean)
+returns text
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  token text;
+begin
+  perform private.require_owner();
+  delete from private.alert_key where only_one;
+  if wanted then
+    token := private.new_token();
+    insert into private.alert_key (token_hash) values (sha256(convert_to(token, 'UTF8')));
+  end if;
+  return token;
+end $$;
+
+-- What the email script reads, with its key in the x-alert-key header: the open
+-- requests. Not who asked, and nothing about players.
+create or replace function public.open_scout_requests()
+returns table (name text, starts date, ends date, url text, requested_at timestamptz)
+language plpgsql stable security definer set search_path = ''
+as $$
+declare
+  token text;
+begin
+  begin
+    token := nullif(current_setting('request.headers', true), '')::jsonb ->> 'x-alert-key';
+  exception when others then
+    token := null;
+  end;
+  if token is null or token !~ '^[0-9a-f]{64}$' or not exists (
+      select 1 from private.alert_key k where k.token_hash = sha256(convert_to(token, 'UTF8'))) then
+    raise exception 'This key does not work.' using errcode = '42501';
+  end if;
+  return query
+    select t.name, t.starts, t.ends, t.url, t.requested_at from public.tournaments t
+    where t.scout = 'requested' order by t.requested_at;
 end $$;
 
 -- The Scout button (wanted = true) and taking it back (false). Editors, owners
@@ -1461,7 +1510,7 @@ create policy audit_log_select on public.audit_log for select to authenticated
 
 revoke all on table public.players, public.members, public.audit_log, public.tournaments, public.scouted_players
   from public, anon, authenticated, service_role;
-revoke all on table private.coach_links, private.link_changes, private.update_key from public, anon, authenticated, service_role;
+revoke all on table private.coach_links, private.link_changes, private.update_key, private.alert_key from public, anon, authenticated, service_role;
 revoke all on sequence public.audit_log_id_seq
   from public, anon, authenticated, service_role;
 
@@ -1486,6 +1535,8 @@ revoke all on function
   public.import_players(jsonb),
   public.import_tournaments(jsonb),
   public.set_update_key(boolean),
+  public.set_alert_key(boolean),
+  public.open_scout_requests(),
   public.refresh_tournaments(jsonb),
   public.import_scout(uuid, jsonb, boolean),
   public.request_scout(uuid, boolean),
@@ -1505,6 +1556,7 @@ grant execute on function
   public.import_players(jsonb),
   public.import_tournaments(jsonb),
   public.set_update_key(boolean),
+  public.set_alert_key(boolean),
   public.import_scout(uuid, jsonb, boolean),
   public.request_scout(uuid, boolean),
   public.verify_scout(uuid, boolean, timestamptz),
@@ -1521,7 +1573,7 @@ grant execute on function
 
 grant execute on function public.people_names(), public.open_coach_link(), public.request_scout(uuid, boolean),
   public.verify_scout(uuid, boolean, timestamptz),
-  public.refresh_tournaments(jsonb) to anon;
+  public.refresh_tournaments(jsonb), public.open_scout_requests() to anon;
 
 -- Things created later by this same role start closed as well. (The PUBLIC
 -- right to run functions is a built-in default, which can only be removed for
