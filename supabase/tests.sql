@@ -1122,6 +1122,8 @@ select test.value('uploads again', 'anon +up',
 update public.players set notes = 'a coach wrote' where name = 'Upload Newgirl';
 select test.value('undo leaves a touched player', 'anon +up',
   $q$ select concat_ws('/', r ->> 'removed', r ->> 'put_back', r ->> 'left_alone') from public.undo_upload((select id from up_id) + 1) r $q$, '0/1/1');
+select test.value('a confirmed different person is added', 'anon +up',
+  $q$ select public.upload_batch('[{"name": "Upton  Known", "country": "ESP", "separate": true}]', '{"new": 1, "updated": 0}') ->> 'inserted' $q$, '1');
 select test.value('turns the upload key off', 'owner', 'select public.set_upload_key(false) is null', 'true');
 select test.fails('the upload key is dead', 'anon +up', $q$ select public.upload_batch('[{"name": "No One"}]', '{}') $q$, '42501', '%does not work%');
 

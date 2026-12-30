@@ -1379,11 +1379,11 @@ class Handler(BaseHTTPRequestHandler):
             raise bad("Nothing uploaded: the same player is in the file twice.")
         here = {(p["name_key"], p["country"] or "") for p in store.players.values()}
         names = {loose(p["name"]) for p in store.players.values()}
-        doubt = sum((name_key(r["name"]), r.get("country") or "") not in here and loose(r["name"]) in names for r in rows)
+        doubt = sum(r.get("separate") is not True and (name_key(r["name"]), r.get("country") or "") not in here and loose(r["name"]) in names for r in rows)
         if doubt:
             raise bad(f"Nothing uploaded: {doubt} already on the website under another country or spelling.")
         before = {i: dict(p) for i, p in store.players.items()}
-        got = self.import_players(store, None, rows)
+        got = self.import_players(store, None, [{k: v for k, v in r.items() if k != "separate"} for r in rows])
         if not got["inserted"] and not got["updated"]:
             return {**got, "upload": None, "players": len(store.players)}
         if (got["inserted"], got["updated"]) != (expect.get("new"), expect.get("updated")):

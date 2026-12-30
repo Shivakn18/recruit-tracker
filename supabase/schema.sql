@@ -876,7 +876,8 @@ begin
   end if;
   -- A row that would add somebody whose name is already there.
   select count(*) into doubt from jsonb_array_elements(rows) e(v)
-  where not exists (select 1 from public.players p where p.name_key = private.name_key(v ->> 'name')
+  where coalesce(v ->> 'separate', '') <> 'true'   -- the owner said: a different person
+    and not exists (select 1 from public.players p where p.name_key = private.name_key(v ->> 'name')
                     and coalesce(p.country, '') = coalesce(v ->> 'country', ''))
     and exists (select 1 from public.players p where private.loose_name(p.name) = private.loose_name(v ->> 'name'));
   if doubt > 0 then
@@ -884,7 +885,7 @@ begin
   end if;
 
   select coalesce(max(a.id), 0) into mark from public.audit_log a;
-  got := private.import_rows(rows);
+  got := private.import_rows((select jsonb_agg(e.v - 'separate' order by e.n) from jsonb_array_elements(rows) with ordinality e(v, n)));
   if (got ->> 'inserted')::int = 0 and (got ->> 'updated')::int = 0 then
     return got || jsonb_build_object('upload', null, 'players', (select count(*) from public.players));
   end if;
