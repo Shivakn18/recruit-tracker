@@ -33,7 +33,7 @@ function check() {
   open.forEach((t) => {
     if (sent.includes(t.requested_at)) return;
     email("Scout requested: " + t.name, [t.name, t.starts + " to " + t.ends, t.url, "",
-      "Nothing has been looked up yet. It starts when you say so.", "Recruit Tracker: " + SITE]);
+      "Your Mac runs it by itself, usually within a few hours, if it is on and the Claude app and Chrome are open.", "Recruit Tracker: " + SITE]);
     sent = sent.concat(t.requested_at);
     memory.setProperty("sent", JSON.stringify(sent));
   });

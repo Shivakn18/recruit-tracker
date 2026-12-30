@@ -1125,6 +1125,41 @@ select test.value('undo leaves a touched player', 'anon +up',
 select test.value('turns the upload key off', 'owner', 'select public.set_upload_key(false) is null', 'true');
 select test.fails('the upload key is dead', 'anon +up', $q$ select public.upload_batch('[{"name": "No One"}]', '{}') $q$, '42501', '%does not work%');
 
+-- Scouts run by the owner's computer: the list key reads what is asked, the upload key answers it.
+do $$
+declare l text; u text;
+begin
+  perform test.become('owner');
+  l := public.set_list_key(true);
+  u := public.set_upload_key(true);
+  perform test.done();
+  insert into test.headers values ('slist', jsonb_build_object('x-list-key', l)::text, l), ('sup', jsonb_build_object('x-upload-key', u)::text, u);
+end $$;
+update public.tournaments set scout = null, scouted_count = 0, requested_at = null where id = test.t('i');
+delete from public.scouted_players where tournament_id = test.t('i');
+create temp table sc as select test.t('i') as id, (select draws[1] from public.tournaments where id = test.t('i')) as draw;
+grant select on sc to anon;
+select test.fails('no request list', a, 'select public.read_scout_requests()', '42501', '%')
+from unnest(array['anon', 'anon +sup', 'owner', 'editor', 'service +slist']) as a;
+select test.fails('no scout upload', a, $q$ select public.upload_scout(gen_random_uuid(), '[]') $q$, '42501', '%')
+from unnest(array['anon', 'anon +slist', 'owner', 'editor', 'service +sup']) as a;
+select test.fails('nobody asked for it', 'anon +sup', $q$ select public.upload_scout((select id from sc), '[]') $q$, '22023', '%nobody is asking%');
+update public.tournaments set scout = 'requested', requested_at = now() where id = test.t('i');
+select test.value('the request is listed', 'anon +slist',
+  $q$ select count(*) = 1 from jsonb_array_elements(public.read_scout_requests()) r, sc where (r ->> 'id')::uuid = sc.id $q$, 'true');
+select test.fails('one bad row stops everything', 'anon +sup',
+  $q$ select public.upload_scout(sc.id, jsonb_build_array(jsonb_build_object('draw', sc.draw, 'name', 'Scoutup Good'), jsonb_build_object('draw', sc.draw, 'name', 'Scoutup Bad', 'status', 'Texted'))) from sc $q$,
+  '22023', '%unknown column%');
+select test.value('the answer is saved', 'anon +sup',
+  $q$ select concat_ws('/', r ->> 'inserted', (r ->> 'upload') is not null)
+      from sc, public.upload_scout(sc.id, jsonb_build_array(jsonb_build_object('draw', sc.draw, 'name', 'Scoutup Good', 'country', 'USA', 'utr', 7))) r $q$, '1/t');
+select test.value('and the tournament is done', 'owner', $q$ select concat_ws('/', scout, scouted_count) from public.tournaments where id = test.t('i') $q$, 'done/1');
+select test.fails('not twice', 'anon +sup', $q$ select public.upload_scout((select id from sc), '[]') $q$, '22023', '%nobody is asking%');
+create temp table sc_up as select max(id) as id from private.uploads;
+grant select on sc_up to anon;
+select test.value('its players can be taken back', 'anon +sup',
+  $q$ select public.undo_upload((select id from sc_up)) ->> 'removed' $q$, '1');
+
 -- The status "Wrong Instagram".
 insert into public.players (name, country, instagram) values ('Ivy Wronghandle', 'USA', 'made.up.wrong');
 select test.rows('an editor marks a wrong instagram', 'editor', $q$ update public.players set status = 'Wrong Instagram' where name = 'Ivy Wronghandle' $q$, 1);
@@ -1150,7 +1185,7 @@ select test.note('exactly the contract''s writable columns: ' || r || ' ' || p,
     = 'name,country,utr,class_year,class_note,committed,college,instagram,status,notes,age_group', 'catalog')
 from unnest(array['INSERT', 'UPDATE']) as p, unnest(array['anon', 'authenticated']) as r;
 select test.note('function closed to service_role, to anon but for ten, fixed search_path: ' || p.proname,
-    has_function_privilege('anon', p.oid, 'execute') = (p.proname in ('link_role', 'open_coach_link', 'people_names', 'request_scout', 'verify_scout', 'refresh_tournaments', 'open_scout_requests', 'read_player_list', 'upload_batch', 'undo_upload', 'utr_batch', 'save_utrs', 'utr_late')) and not has_function_privilege('service_role', p.oid, 'execute')
+    has_function_privilege('anon', p.oid, 'execute') = (p.proname in ('link_role', 'open_coach_link', 'people_names', 'request_scout', 'verify_scout', 'refresh_tournaments', 'open_scout_requests', 'read_player_list', 'read_scout_requests', 'upload_scout', 'upload_batch', 'undo_upload', 'utr_batch', 'save_utrs', 'utr_late')) and not has_function_privilege('service_role', p.oid, 'execute')
     and 'search_path=""' = any (p.proconfig), p.proconfig::text)
 from pg_proc p where p.pronamespace in ('public'::regnamespace, 'private'::regnamespace);
 select test.note('functions a signed-in user may call',

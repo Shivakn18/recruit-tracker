@@ -1355,9 +1355,9 @@ end $$;
 -- committed mark and never changes what somebody corrected by hand; where it
 -- found something else, scouted_players.not_used says so. With preview = true everything is worked out and undone again.
 -- An empty list means: the entry list is not out yet.
-create or replace function public.import_scout(tournament uuid, rows jsonb, preview boolean)
+create or replace function private.import_scout_rows(tournament uuid, rows jsonb, preview boolean)
 returns jsonb
-language plpgsql security definer set search_path = ''
+language plpgsql set search_path = ''
 as $$
 declare
   t           public.tournaments%rowtype;
@@ -1386,13 +1386,12 @@ declare
   elsewhere   jsonb := '[]';
   counts      jsonb;
 begin
-  perform private.require_owner();
   if rows is null or jsonb_typeof(rows) <> 'array' or jsonb_array_length(rows) > 1000 then
     raise exception 'The scout must be a list of at most 1,000 players.' using errcode = '22023';
   end if;
   perform set_config('recruit_tracker.import', 'on', true);
   lock table public.players in share row exclusive mode;
-  select * into t from public.tournaments x where x.id = import_scout.tournament for update;
+  select * into t from public.tournaments x where x.id = import_scout_rows.tournament for update;
   if not found then
     raise exception 'This tournament is not in the list.' using errcode = '22023';
   end if;
@@ -1544,6 +1543,67 @@ begin
   end;
   perform set_config('recruit_tracker.import', '', true);
   return counts;
+end $$;
+
+create or replace function public.import_scout(tournament uuid, rows jsonb, preview boolean)
+returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+begin
+  perform private.require_owner();
+  return private.import_scout_rows(tournament, rows, preview);
+end $$;
+
+-- --------------------------------- scouts run by the owner's computer ----
+-- What is waiting to be scouted. Read only, with the player list key.
+create or replace function public.read_scout_requests()
+returns jsonb
+language plpgsql stable security definer set search_path = ''
+as $$
+declare
+  token text;
+begin
+  begin
+    token := nullif(current_setting('request.headers', true), '')::jsonb ->> 'x-list-key';
+  exception when others then
+    token := null;
+  end;
+  if token is null or token !~ '^[0-9a-f]{64}$' or not exists (
+      select 1 from private.list_key k where k.token_hash = sha256(convert_to(token, 'UTF8'))) then
+    raise exception 'This key does not work.' using errcode = '42501';
+  end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'name', t.name, 'source', t.source, 'source_id', t.source_id,
+            'starts', t.starts, 'ends', t.ends, 'url', t.url, 'draws', t.draws) order by t.requested_at, t.name), '[]')
+          from public.tournaments t where t.scout = 'requested');
+end $$;
+
+-- The results of one of those, with the upload key. Only for a tournament somebody
+-- asked for; the same rules as the owner's own import, all or nothing.
+create or replace function public.upload_scout(tournament uuid, rows jsonb)
+returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  mark   bigint;
+  got    jsonb;
+  done   jsonb;
+  number bigint;
+begin
+  perform private.require_upload_key();
+  lock table public.players in share row exclusive mode;
+  perform 1 from public.tournaments x where x.id = upload_scout.tournament and x.scout = 'requested' for update;
+  if not found then
+    raise exception 'Nothing uploaded: nobody is asking for this tournament.' using errcode = '22023';
+  end if;
+  select coalesce(max(a.id), 0) into mark from public.audit_log a;
+  got := private.import_scout_rows(tournament, rows, false);
+  select jsonb_agg(jsonb_build_object('player', a.player_id, 'action', a.action, 'before', a.before, 'after', a.after) order by a.id)
+    into done from public.audit_log a where a.id > mark and a.actor is null and a.action in ('insert', 'update');
+  if done is not null then
+    insert into private.uploads (inserted, updated, changes)
+      values ((got ->> 'inserted')::int, (got ->> 'updated')::int, done) returning id into number;
+  end if;
+  return got || jsonb_build_object('upload', number);
 end $$;
 
 -- ---------------------------------------------------------- RPC: members ----
@@ -1949,6 +2009,8 @@ revoke all on function
   public.utr_late(),
   public.refresh_tournaments(jsonb),
   public.import_scout(uuid, jsonb, boolean),
+  public.read_scout_requests(),
+  public.upload_scout(uuid, jsonb),
   public.request_scout(uuid, boolean),
   public.verify_scout(uuid, boolean, timestamptz),
   public.add_member(text, text, text),
@@ -1989,7 +2051,8 @@ grant execute on function public.people_names(), public.open_coach_link(), publi
   public.verify_scout(uuid, boolean, timestamptz),
   public.refresh_tournaments(jsonb), public.open_scout_requests(),
   public.utr_batch(), public.save_utrs(jsonb), public.utr_late(), public.read_player_list(),
-  public.upload_batch(jsonb, jsonb), public.undo_upload(bigint) to anon;
+  public.upload_batch(jsonb, jsonb), public.undo_upload(bigint),
+  public.read_scout_requests(), public.upload_scout(uuid, jsonb) to anon;
 
 -- Things created later by this same role start closed as well. (The PUBLIC
 -- right to run functions is a built-in default, which can only be removed for

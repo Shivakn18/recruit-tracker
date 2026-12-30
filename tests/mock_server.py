@@ -974,7 +974,7 @@ class Handler(BaseHTTPRequestHandler):
                    [("Content-Range", f"{span}/{total if counted else '*'}")])
 
     def rpc(self, store, name, uid, role):
-        signatures = {"import_players": {"rows"}, "import_tournaments": {"rows"}, "refresh_tournaments": {"rows"}, "set_update_key": {"wanted"}, "set_alert_key": {"wanted"}, "open_scout_requests": set(), "set_utr_key": {"wanted"}, "set_list_key": {"wanted"}, "read_player_list": set(), "set_upload_key": {"wanted"}, "upload_batch": {"rows", "expect"}, "undo_upload": {"upload"}, "utr_batch": set(), "save_utrs": {"rows"}, "utr_report": set(), "utr_late": set(), "request_scout": {"tournament", "wanted"}, "verify_scout": {"tournament", "wanted", "seen"},
+        signatures = {"import_players": {"rows"}, "import_tournaments": {"rows"}, "refresh_tournaments": {"rows"}, "set_update_key": {"wanted"}, "set_alert_key": {"wanted"}, "open_scout_requests": set(), "set_utr_key": {"wanted"}, "set_list_key": {"wanted"}, "read_player_list": set(), "read_scout_requests": set(), "upload_scout": {"tournament", "rows"}, "set_upload_key": {"wanted"}, "upload_batch": {"rows", "expect"}, "undo_upload": {"upload"}, "utr_batch": set(), "save_utrs": {"rows"}, "utr_report": set(), "utr_late": set(), "request_scout": {"tournament", "wanted"}, "verify_scout": {"tournament", "wanted", "seen"},
                       "import_scout": {"tournament", "rows", "preview"}, "add_member": {"member_email", "member_name", "member_role"},
                       "set_member": {"member_id", "member_role", "member_active"}, "list_members_setup": set(),
                       "open_coach_link": set(), "people_names": set(), "list_coach_links": set(),
@@ -1017,6 +1017,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise self.refused("This key does not work.")
             players = sorted(store.players.values(), key=lambda p: (p["name"], p["id"]))
             return self.reply(200, {"count": len(players), "players": [{c: p[c] for c in ("name", "country", "utr")} for p in players]})
+        if name == "read_scout_requests":
+            if not self.anon or not store.list_key or token_hash(self.headers.get("x-list-key", "")) != store.list_key:
+                raise self.refused("This key does not work.")
+            return self.reply(200, self.read_scout_requests(store))
+        if name == "upload_scout":
+            if not self.anon or not store.upload_key or token_hash(self.headers.get("x-upload-key", "")) != store.upload_key:
+                raise self.refused("This key does not work.")
+            return self.reply(200, self.all_or_nothing(store, lambda: self.upload_scout(store, body)))
         if name in ("upload_batch", "undo_upload"):
             if not self.anon or not store.upload_key or token_hash(self.headers.get("x-upload-key", "")) != store.upload_key:
                 raise self.refused("This key does not work.")
@@ -1343,6 +1351,22 @@ class Handler(BaseHTTPRequestHandler):
                     counts["unchanged"] += 1
             return counts
         return self.all_or_nothing(store, work)
+
+    def read_scout_requests(self, store):
+        wanted = sorted((t for t in store.tournaments.values() if t["scout"] == "requested"), key=lambda t: (t["requested_at"], t["name"]))
+        return [{c: t[c] for c in ("id", "name", "source", "source_id", "starts", "ends", "url", "draws")} for t in wanted]
+
+    def upload_scout(self, store, body):
+        t = store.tournaments.get(body["tournament"])
+        if not t or t["scout"] != "requested":
+            raise bad("Nothing uploaded: nobody is asking for this tournament.")
+        before = {i: dict(p) for i, p in store.players.items()}
+        got = self.import_scout(store, None, {**body, "preview": False})
+        changes = [(i, before.get(i), dict(p)) for i, p in store.players.items() if before.get(i) != p]
+        number = len(store.uploads) + 1 if changes else None
+        if changes:
+            store.uploads[number] = changes
+        return {**got, "upload": number}
 
     def upload_batch(self, store, rows, expect):
         if not isinstance(rows, list) or not 1 <= len(rows) <= 500:
