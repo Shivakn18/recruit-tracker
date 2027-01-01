@@ -68,7 +68,7 @@ Headers: `apikey`, `Authorization: Bearer <token>`.
 - RPC: `POST /rest/v1/rpc/<name>`.
 
 ## Website
-Menu bar: `Home` `Class lists` `Spreadsheet` `Tournaments`. A new visit starts at Home, which shows the name of the coach (login or coach link) and this week's and next week's tournaments with girls' 18s or 16s, Monday to Sunday by the date of the device (one that runs over both is listed once, under this week); when both are empty, also the next week that has any. A reload stays on the page; the Back button goes to the page before. Pages are kept in the browser history without changing the address, because a coach link lives there.
+Menu bar: `Home` `Class lists` `Spreadsheet` `Tournaments`. A new visit starts at Home, which shows the name of the coach (login or coach link) and this week's and next week's tournaments with girls' 18s or 16s, Monday to Sunday by the date of the device (one that runs over both is listed once, under this week); when both are empty, also the next week that has any. In a week with only USTA or only ITF, a line says the other has none. A reload stays on the page; the Back button goes to the page before. Pages are kept in the browser history without changing the address, because a coach link lives there.
 Tabs: `2026` `2027` `2028` `2029` `2030+` `Committed` `Older` `Needs check`, with counts. Each player is in exactly one: committed -> Committed; no class_year -> Needs check; <2026 -> Older; >2029 -> 2030+; else its year.
 Inside EVERY tab: International / American buttons with counts (American = country USA). Remember tab and side for the visit.
 Tools: name search (accent-insensitive), status filter, UTR min/max, sort by UTR or name. Search has an "All tabs" option.

@@ -145,18 +145,22 @@ function renderWeek() {
   const parts = [];
   const add = (title, week, rows, none) => {
     parts.push(el("h3", {}, title), el("p", { class: "muted" }, dates(week)));
-    if (!rows.length) parts.push(el("p", {}, none));
+    if (!rows.length) { parts.push(el("p", {}, none())); return; }
     for (const from of SOURCES) {
       const part = rows.filter((row) => row.source === from);
       if (part.length) parts.push(el("h4", {}, `${from} (${part.length})`), el("ul", { class: "tournament-list" }, ...part.map(card)));
+      else if (none) parts.push(el("p", {}, `${from}: ${none(from)}`)); // so that a missing list does not look like a mistake
     }
   };
   const now = weekOf(today());
   const next = weekAfter(now);
   const nowRows = during(now);
   const nextRows = during(next).filter((row) => !nowRows.includes(row)); // one that runs on is listed once, under this week
-  add("This week's tournaments", now, nowRows, "No girls' 18s or 16s this week.");
-  add("Next week's tournaments", next, nextRows, `No ${nowRows.some((row) => row.ends >= next.starts) ? "other " : ""}girls' 18s or 16s next week.`);
+  add("This week's tournaments", now, nowRows, (from) => `${from ? "no" : "No"} girls' 18s or 16s this week.`);
+  add("Next week's tournaments", next, nextRows, (from) => {
+    const runsOn = nowRows.some((row) => row.ends >= next.starts && (!from || row.source === from));
+    return `${from ? "no" : "No"} ${runsOn ? "other " : ""}girls' 18s or 16s next week.`;
+  });
   if (!nowRows.length && !nextRows.length) {
     const later = mine.find((row) => row.starts > next.ends);
     if (later) add("Coming up", weekOf(later.starts), during(weekOf(later.starts)));
