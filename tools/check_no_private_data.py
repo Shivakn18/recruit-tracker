@@ -25,6 +25,7 @@ own Python when GitHub Desktop makes the commit.
 import argparse
 import base64
 import csv
+import hashlib
 import html
 import json
 import os
@@ -51,6 +52,9 @@ ALLOWED = [re.compile(p) for p in (
     r"tests/[a-z0-9_-]+\.(?:py|js|mjs)",
     r"tools/[a-z0-9_-]+\.py", r"tools/hooks/(?:pre-commit|commit-msg|pre-push)",
 )]
+# Pictures cannot be read for player data, so each one is allowed by its exact content (start of its SHA-256),
+# only after the owner has looked at it and said yes. Any other picture, or a changed one, stays blocked.
+PICTURES = {"docs/pegasus.webp": "f8df4292584aa321d8e25cb19122ba466f448315"}
 HOOKS = ("tools/hooks/pre-commit", "tools/hooks/commit-msg", "tools/hooks/pre-push")
 DATA_FILE = re.compile(r"\.(?:csv|tsv|xls[xmb]?|ods|numbers|json|db|sqlite3?|zip|bak\d*)$", re.I)
 
@@ -227,6 +231,8 @@ def jwt_problem(payload):
 
 def check_file(path, raw, private):
     """[(line or None, problem)] for one file."""
+    if path in PICTURES and hashlib.sha256(raw).hexdigest()[:40] == PICTURES[path]:
+        return []
     if not any(p.fullmatch(path) for p in ALLOWED):
         return [(None, "spreadsheets, CSVs and data files are never allowed" if DATA_FILE.search(path)
                  else "not on the list of files that may be published")]
