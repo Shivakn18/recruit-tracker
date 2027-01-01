@@ -2,12 +2,15 @@
   color-scheme: light dark;
   --page: #f5f7f6; --card: #ffffff; --ink: #1b2421; --soft: #56635e; --line: #d5dcd9;
   --field: #87938e; --accent: #1c6650; --on-accent: #ffffff; --bad: #a3262a; --bad-page: #fdecec;
-  --radius: 8px;
+  --bar: #1c6650; --on-bar: #ffffff; --tint: #e0eee8; --on-tint: #14503e; --hover: #edf2f0; --accent-hover: #14503e;
+  --radius: 8px; --shadow: 0 1px 2px #1b242114;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --page: #131816; --card: #1c2320; --ink: #e8eeeb; --soft: #a3b0ab; --line: #343e3a;
     --field: #74817c; --accent: #7fd0b3; --on-accent: #0d211a; --bad: #ff9d9d; --bad-page: #3a1d1e;
+    --bar: #1d4638; --on-bar: #e8eeeb; --tint: #213d33; --on-tint: #a5e3cc; --hover: #27312d; --accent-hover: #9be0c7;
+    --shadow: none;
   }
 }
 
@@ -28,6 +31,16 @@ button, input, select, textarea {
   border-radius: var(--radius); padding: 8px 12px; min-height: 44px; max-width: 100%;
 }
 button { cursor: pointer; }
+/* Our own arrow, so it does not stick to the edge. Colors below change only background-color, to keep it. */
+select {
+  appearance: none; padding-right: 34px; text-overflow: ellipsis;
+  background: var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%236b7772' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1.5l5 5 5-5'/%3E%3C/svg%3E") no-repeat right 12px center;
+}
+@media (hover: hover) {
+  button:not(:disabled, .primary, .link):hover { background: var(--hover); }
+  .primary:not(:disabled):hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+}
+button:not(:disabled):active { transform: translateY(1px); }
 button:disabled, [aria-busy="true"] button { opacity: .6; cursor: default; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
@@ -41,7 +54,7 @@ label.check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 
 /* Sign-in */
 .auth { max-width: 420px; margin: 0 auto; padding: 32px 16px; display: grid; gap: 16px; }
-.auth .app-name { font-size: 1.1rem; color: var(--soft); }
+.auth .app-name { font-size: 1.5rem; color: var(--accent); }
 .auth form, .auth section { display: grid; gap: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
 .auth label:not(.check) { display: grid; gap: 4px; font-weight: 600; }
 .auth input { font-weight: 400; }
@@ -66,31 +79,35 @@ label.check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
   #live:not(.bad) { display: none; }
 }
 .menu { position: relative; }
-#menu-items { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; width: 230px; display: grid; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px; box-shadow: 0 8px 24px #0004; }
+#menu-items { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; width: 264px; display: grid; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px; box-shadow: 0 8px 24px #0004; }
+#menu-items { max-height: calc(100dvh - 90px); overflow: auto; }
 #menu-items button { border: 0; text-align: left; }
+#menu-items .group { margin-top: 2px; padding: 6px 12px 0; border-top: 1px solid var(--line); font-size: .8rem; font-weight: 600; }
 #menu-items p { padding: 6px 12px; font-size: .9rem; }
 
 /* Menu bar, Home and the other pages */
-.pages { display: flex; gap: 4px; margin-bottom: 12px; padding: 4px; background: var(--accent); border-radius: var(--radius); }
-.pages button { flex: 1 1 auto; min-width: 0; padding: 6px 4px; border: 0; background: none; color: var(--on-accent); font-size: .9rem; white-space: nowrap; }
-.pages button[aria-current] { background: var(--card); color: var(--ink); font-weight: 700; }
-.pages button:focus-visible { outline-color: var(--on-accent); outline-offset: -4px; }
+.pages { display: flex; gap: 4px; margin-bottom: 12px; padding: 4px; background: var(--bar); border-radius: var(--radius); }
+.pages button { flex: 1 1 auto; min-width: 0; padding: 6px 4px; border: 0; background: none; color: var(--on-bar); font-size: .9rem; white-space: nowrap; }
+@media (hover: hover) { .pages button:not([aria-current]):hover { background: #ffffff26; } }
+.pages button[aria-current], .pages button[aria-current]:hover { background: var(--card); color: var(--ink); font-weight: 700; }
+.pages button:focus-visible { outline-color: var(--on-bar); outline-offset: -4px; }
 #tracker:not([data-page="lists"], [data-page="sheet"]) #add-player, [data-page="home"] #link-name { display: none; }
-.home { display: grid; justify-items: center; gap: 4px; padding: 5vh 0 0; text-align: center; }
-.week { width: 100%; margin-top: 5vh; display: grid; gap: 6px; text-align: left; }
+.home { display: grid; gap: 2px; padding: 16px 0 0; }
+.week { width: 100%; margin-top: 20px; display: grid; gap: 6px; text-align: left; }
 .week h3:not(:first-child) { margin-top: 14px; }
 .week h4 { margin: 10px 0 2px; }
 .week .tournament p, .week .tournament h3 { font-size: 1rem; margin: 0; }
-.home > p { font-size: 1.1rem; }
-.home h2 { font-size: clamp(2rem, 8vw, 3.25rem); line-height: 1.15; overflow-wrap: anywhere; }
+.home h2 { font-size: clamp(1.75rem, 5vw, 2.25rem); line-height: 1.15; overflow-wrap: anywhere; }
 .page { display: grid; gap: 8px; padding: 12px 0; }
 
 /* Tournaments */
 .tournament-filters { grid-template-columns: 1fr 1fr; }
 .tournament-filters .wide { grid-column: 1 / -1; }
 .tournament-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-.tournament { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 4px; align-content: start; overflow-wrap: anywhere; }
+.tournament { box-shadow: var(--shadow); background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 4px; align-content: start; overflow-wrap: anywhere; }
 .tournament a, .scout-result a { display: inline-block; padding: 6px 0; }
+.tournament a { justify-self: start; padding: 11px 0; }
+#tournament-checked { margin-bottom: 10px; }
 .tournament .actions, .scout-result .actions { align-items: center; }
 .badge { padding: 6px 12px; border-radius: var(--radius); background: #FFEB9C; color: #1b2421; font-size: .9rem; }
 .scout-result { display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
@@ -118,10 +135,11 @@ label.check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .tabs { grid-template-columns: repeat(4, 1fr); }
 .sides { grid-template-columns: 1fr 1fr; }
 .tabs button, .sides button { padding: 4px 2px; line-height: 1.2; }
-.tabs button { font-size: .9rem; }
-.tabs .n { display: block; font-size: .8rem; color: var(--soft); }
+.tabs button { padding-inline: 0; font-size: .8125rem; font-weight: 600; letter-spacing: -.01em; }
+.sides .n { margin-left: 4px; }
+.tabs .n { display: block; font-size: .8rem; font-weight: 400; color: var(--soft); font-variant-numeric: tabular-nums; }
 .sides .n { color: var(--soft); }
-.tabs [aria-pressed="true"], .sides [aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.tabs [aria-pressed="true"], .sides [aria-pressed="true"], :is(.tabs, .sides) [aria-pressed="true"]:hover { background: var(--tint); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); color: var(--on-tint); font-weight: 700; }
 [aria-pressed="true"] .n { color: inherit !important; }
 
 .search { position: sticky; top: 0; z-index: 10; display: flex; gap: 12px; padding: 8px 0; background: var(--page); }
@@ -141,7 +159,7 @@ summary { padding: 10px 0; cursor: pointer; color: var(--accent); }
 .columns { display: none; }
 .list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; overflow-anchor: none; }
 .row {
-  background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px;
+  box-shadow: var(--shadow); background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px;
   display: grid; gap: 8px 12px; align-items: center; scroll-margin-top: 80px;
   grid-template-columns: auto auto 1fr minmax(0, auto);
   grid-template-areas: "who who who edit" "country utr class class" "ig ig ig ig" "status status status status" "notes notes notes notes" "meta meta meta meta" "state state state state";
@@ -150,7 +168,7 @@ summary { padding: 10px 0; cursor: pointer; color: var(--accent); }
 .name { display: block; font-size: 1.1rem; }
 .sub { color: var(--soft); font-size: .9rem; }
 .country { grid-area: country; }
-.utr { grid-area: utr; font-weight: 600; font-variant-numeric: tabular-nums; }
+.utr { grid-area: utr; font-size: 1.1rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .class { grid-area: class; }
 .utr.none { font-weight: 400; }
 .utr:not(.none)::before { content: "UTR "; }
@@ -158,14 +176,14 @@ summary { padding: 10px 0; cursor: pointer; color: var(--accent); }
 .ig { grid-area: ig; min-width: 0; }
 .ig a { display: flex; align-items: center; min-height: 44px; padding: 4px 12px; border: 1px solid var(--accent); border-radius: var(--radius); text-decoration: none; font-weight: 600; overflow-wrap: anywhere; }
 .status { grid-area: status; }
-.status-select { width: 100%; background: #D9D9D9; color: #1b2421; border-color: #0003; font-weight: 600; }
+.status-select { width: 100%; background-color: #D9D9D9; color: #1b2421; border-color: #0003; font-weight: 600; }
 span.status-select { display: inline-block; width: auto; padding: 6px 12px; border-radius: var(--radius); }
-.status-select[data-status="Texted"] { background: #C6EFCE; }
-.status-select[data-status="Requested"] { background: #FFEB9C; }
-.status-select[data-status="Already in contact"] { background: #BDD7EE; }
-.status-select[data-status="Wrong"] { background: #FFC7CE; }
-.status-select[data-status="Wrong Instagram"] { background: #F8CBAD; }
-.status-select[data-status="Committed"] { background: #DCC8F2; }
+.status-select[data-status="Texted"] { background-color: #C6EFCE; }
+.status-select[data-status="Requested"] { background-color: #FFEB9C; }
+.status-select[data-status="Already in contact"] { background-color: #BDD7EE; }
+.status-select[data-status="Wrong"] { background-color: #FFC7CE; }
+.status-select[data-status="Wrong Instagram"] { background-color: #F8CBAD; }
+.status-select[data-status="Committed"] { background-color: #DCC8F2; }
 .status-select option { background: #fff; color: #1b2421; }
 .notes { grid-area: notes; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .notes:empty { display: none; }
@@ -195,7 +213,7 @@ span.status-select { display: inline-block; width: auto; padding: 6px 12px; bord
   .columns, .row { display: grid; gap: 0 12px; align-items: center; grid-template-columns: minmax(130px, 1.5fr) 60px 56px 50px minmax(120px, 1.1fr) 186px minmax(150px, 2fr) 110px 60px; }
   .columns { padding: 6px 12px; font-size: .85rem; color: var(--soft); border-bottom: 1px solid var(--line); }
   .list { gap: 0; }
-  .row { border-width: 0 0 1px; border-radius: 0; padding: 6px 12px; grid-template-areas: "who country utr class ig status notes meta edit" "state state state state state state state state state"; }
+  .row { box-shadow: none; border-width: 0 0 1px; border-radius: 0; padding: 6px 12px; grid-template-areas: "who country utr class ig status notes meta edit" "state state state state state state state state state"; }
   .name { font-size: 1rem; }
   .country, .class, .utr { font-size: .95rem; }
   .utr::before, .class::before { content: none !important; }
@@ -243,15 +261,16 @@ span.status-select { display: inline-block; width: auto; padding: 6px 12px; bord
 .sheet .row[data-status="Wrong Instagram"] { --tone: #F8CBAD; }
 .sheet .row[data-status="Committed"] { --tone: #DCC8F2; }
 .sheet .row > :not(.state) { display: flex; align-items: center; min-width: 0; min-height: 32px; padding: 2px 6px; border-right: 1px solid var(--line); font-size: 14px; }
+.sheet .row .name { white-space: normal; overflow-wrap: anywhere; line-height: 1.15; } /* the whole name, on two lines if needed */
 .sheet .row > .who { position: sticky; left: var(--num); z-index: 1; background: var(--tone); }
 .sheet .name, .sheet .row > .class, .sheet .row > .commit { display: block !important; align-content: center; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sheet .sub { display: none; }
 .sheet .utr::before, .sheet .class::before { content: none; }
 .sheet .commit { grid-area: commit; }
 .sheet .ig a { display: block; min-height: 0; padding: 0 2px 0 0; border: 0; font-weight: 400; text-decoration: underline; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sheet .row select, .sheet .row textarea, .sheet .row .edit button { min-height: 28px; padding: 3px 4px; font-size: 14px; background: transparent; border-color: transparent; border-radius: 0; color: var(--ink); }
+.sheet .row select, .sheet .row textarea, .sheet .row .edit button { min-height: 28px; padding: 3px 4px; font-size: 14px; background-color: transparent; border-color: transparent; border-radius: 0; color: var(--ink); }
 .sheet .row > .status, .sheet .row > .notes, .sheet .row > .edit { padding: 0; }
-.sheet .row .status-select { width: 100%; height: 100%; font-weight: 600; background: transparent; padding-inline: 6px; }
+.sheet .row .status-select { width: 100%; height: 100%; font-weight: 600; background-color: transparent; background-position: right 6px center; padding-inline: 6px 22px; }
 .sheet .row > .notes { white-space: pre; overflow: hidden; }
 .sheet .row > .notes:has(textarea) { overflow: visible; }
 .sheet .row span.notes:not(:has(textarea)) { padding: 2px 6px; }
@@ -275,7 +294,9 @@ span.status-select { display: inline-block; width: auto; padding: 6px 12px; bord
 @media (pointer: coarse) {
   .sheet .row select, .sheet .row textarea { font-size: 16px; }
   .sheet .notes textarea { height: 40px; padding-block: 9px; }
-  .sheet .row > :not(.state), .sheet .row select, .sheet .row textarea, .sheet .row .edit button { min-height: 40px; }
+  .sheet .row > :not(.state), .sheet .row select, .sheet .row textarea, .sheet .row .edit button, .sheet-head > * { min-height: 40px; }
+  .sheet .ig a { line-height: 40px; }
+  .sheet summary { padding: 9px 0; }
 }
 
 /* Windows */
