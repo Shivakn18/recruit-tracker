@@ -1,4 +1,4 @@
-// The Tournaments page and this week's tournaments on Home: the USTA and ITF lists, the Scout button, and what a scout found.
+// The Tournaments page and this and next week's tournaments on Home: the USTA and ITF lists, the Scout button, and what a scout found.
 import { $, el, setText, toast } from "./dom.js";
 import { inSentence, instagramUrl, plain, showValue, statusOf } from "./players.js";
 import { saveFile } from "./csv.js";
@@ -108,7 +108,7 @@ export async function show(id = null) {
   }
 }
 
-// ---------- This week, on Home ----------
+// ---------- This week and next week, on Home ----------
 
 let weekShown = ""; // the day Home was drawn for
 
@@ -130,29 +130,36 @@ function weekOf(text) {
   return { starts: at(0), ends: at(6) };
 }
 
-/** Tournaments with girls' 18s or 16s that are on this week, or else in the next week that has any. */
+function weekAfter(week) {
+  const date = new Date(`${week.ends}T12:00:00`);
+  return weekOf(isoDay(new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1, 12)));
+}
+
+/** Tournaments with girls' 18s or 16s this week and next week. When both are empty: the next week that has any. */
 function renderWeek() {
   weekShown = today();
   if (!loaded) return;
   const mine = [...tournaments.values()].filter((row) => row.draws.length).sort((a, b) => a.starts.localeCompare(b.starts)
     || levelOrder(a.level) - levelOrder(b.level) || a.level.localeCompare(b.level) || a.name.localeCompare(b.name));
   const during = (week) => mine.filter((row) => row.starts <= week.ends && row.ends >= week.starts);
-  const now = weekOf(today());
-  let week = now;
-  let rows = during(now);
-  const parts = [el("h3", {}, "This week's tournaments"), el("p", { class: "muted" }, dates(now))];
-  if (!rows.length) {
-    const next = mine.find((row) => row.starts > now.ends);
-    parts.push(el("p", {}, "No girls' 18s or 16s this week."));
-    if (next) {
-      week = weekOf(next.starts);
-      rows = during(week);
-      parts.push(el("h3", {}, "Coming up"), el("p", { class: "muted" }, dates(week)));
+  const parts = [];
+  const add = (title, week, rows, none) => {
+    parts.push(el("h3", {}, title), el("p", { class: "muted" }, dates(week)));
+    if (!rows.length) parts.push(el("p", {}, none));
+    for (const from of SOURCES) {
+      const part = rows.filter((row) => row.source === from);
+      if (part.length) parts.push(el("h4", {}, `${from} (${part.length})`), el("ul", { class: "tournament-list" }, ...part.map(card)));
     }
-  }
-  for (const from of SOURCES) {
-    const part = rows.filter((row) => row.source === from);
-    if (part.length) parts.push(el("h4", {}, `${from} (${part.length})`), el("ul", { class: "tournament-list" }, ...part.map(card)));
+  };
+  const now = weekOf(today());
+  const next = weekAfter(now);
+  const nowRows = during(now);
+  const nextRows = during(next).filter((row) => !nowRows.includes(row)); // one that runs on is listed once, under this week
+  add("This week's tournaments", now, nowRows, "No girls' 18s or 16s this week.");
+  add("Next week's tournaments", next, nextRows, `No ${nowRows.some((row) => row.ends >= next.starts) ? "other " : ""}girls' 18s or 16s next week.`);
+  if (!nowRows.length && !nextRows.length) {
+    const later = mine.find((row) => row.starts > next.ends);
+    if (later) add("Coming up", weekOf(later.starts), during(weekOf(later.starts)));
   }
   $("#week").replaceChildren(...parts);
 }

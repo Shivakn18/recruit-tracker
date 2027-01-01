@@ -95,7 +95,7 @@ label.check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 #tracker:not([data-page="lists"], [data-page="sheet"]) #add-player, [data-page="home"] #link-name { display: none; }
 .home { display: grid; gap: 2px; padding: 16px 0 0; }
 .week { width: 100%; margin-top: 20px; display: grid; gap: 6px; text-align: left; }
-.week h3:not(:first-child) { margin-top: 14px; }
+.week h3:not(:first-child) { margin-top: 22px; }
 .week h4 { margin: 10px 0 2px; }
 .week .tournament p, .week .tournament h3 { font-size: 1rem; margin: 0; }
 /* Always black, so the picture sits on its own white circle in dark mode too. */
