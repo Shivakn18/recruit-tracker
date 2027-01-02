@@ -113,6 +113,7 @@ export async function show(id = null) {
 let weekShown = ""; // the day Home was drawn for
 
 export async function showHome() {
+  open = results = draw18or16 = null; // left the results page, so the cards show See results again
   render();
   try {
     await load(true);
